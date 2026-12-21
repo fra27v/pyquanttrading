@@ -1,4 +1,4 @@
-"""Contratto del primo incremento. Nessuna connessione durante i test."""
+"""Offline collector tests."""
 import io
 from contextlib import redirect_stdout
 from types import SimpleNamespace
@@ -20,7 +20,7 @@ ASK=(101.,104.,99.,102.)
 
 
 class Tests(unittest.TestCase):
-    def test_config_terzo_strumento(self):
+    def test_third_instrument(self):
         item=c.Instrument("XYZ","XYZ",1234,"SMART","STK","EUR","")
         for instr in (A,B,item):
             rows=list(c.combine(instr,{"TRADES":{LO:T},"BID":{LO:BID},"ASK":{LO:ASK}}))
@@ -29,7 +29,7 @@ class Tests(unittest.TestCase):
             self.assertEqual((r["conid"],r["time_utc"],r["volume"],r["bid_c"],r["ask_c"],r["flags"]),
                              (instr.conid,"2026-12-18T00:00:00Z",37,100,102,""))
 
-    def test_unione_senza_riempimento(self):
+    def test_merge_without_fill(self):
         rows=list(c.combine(A,{"BID":{LO:BID},"ASK":{LO+60:ASK},"TRADES":{LO:T}}))
         self.assertEqual(len(rows),2)
         self.assertIsNone(rows[0]["ask_c"])
@@ -37,7 +37,7 @@ class Tests(unittest.TestCase):
         self.assertIsNone(rows[1]["volume"])
         self.assertIn("missing_BID",rows[1]["flags"])
 
-    def test_duplicati_e_confini(self):
+    def test_duplicates_and_bounds(self):
         stream={}
         for ts in (LO-60,LO,LO,LO+60):
             c.insert(stream,ts,T,LO,LO+60,"TRADES")
@@ -47,7 +47,7 @@ class Tests(unittest.TestCase):
         with self.assertRaises(ValueError):
             c.insert(stream,LO+1,T,LO,LO+60,"TRADES")
 
-    def test_volume_e_ohlc(self):
+    def test_volume_and_ohlc(self):
         x={}
         c.insert(x,LO,(1,1,1,2,-1),LO,LO+60,"TRADES")
         row=next(c.combine(A,{"TRADES":x}))
@@ -57,24 +57,24 @@ class Tests(unittest.TestCase):
         c.insert(x,LO+60,T[:4]+(0,),LO,LO+120,"TRADES")
         self.assertEqual(x[LO+60][-1],0)
 
-    def test_bid_ask_incrociati(self):
+    def test_crossed_quotes(self):
         row=next(c.combine(A,{"BID":{LO:ASK},"ASK":{LO:BID},"TRADES":{LO:T}}))
         self.assertIn("cross_open",row["flags"])
         self.assertIn("cross_close",row["flags"])
 
-    def test_schema_last(self):
+    def test_last_schema(self):
         d=dict(source="Last",chart_step=60,time=[c.iso(LO)],open=[100],high=[103],low=[98],close=[101],volume=[37])
         self.assertEqual(c.last(d,LO,LO+60),{LO:T})
         for bad in ({"source":"MidPoint"},{"chart_step":300},{"open":[]},{"time":["2026-12-18T00:00:00"]}):
             with self.assertRaises(ValueError):
                 c.last(dict(d,**bad),LO,LO+60)
 
-    def test_finestre(self):
+    def test_windows(self):
         spans=list(c.windows(DAY,date(2027,1,2)))
         self.assertEqual(sum((b-a).days for a,b in spans),16)
         self.assertTrue(all(b==y for (a,b),(y,z) in zip(spans,spans[1:])))
 
-    def test_rapporto_buco(self):
+    def test_report_gap(self):
         with tempfile.TemporaryDirectory() as folder:
             out=Path(folder)
             d={"TRADES":{LO:T,LO+120:T}}
@@ -86,14 +86,14 @@ class Tests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 c.check(out)
 
-    def test_ripresa(self):
+    def test_resume(self):
         with tempfile.TemporaryDirectory() as folder:
             path=Path(folder)/"d"
             calls=[]
             def acquire(a,b,feed):
                 calls.append(feed)
                 if feed=="ASK" and len(calls)==3:
-                    raise RuntimeError("errore simulato")
+                    raise RuntimeError("simulated failure")
                 return {LO:dict(TRADES=T,BID=BID,ASK=ASK)[feed]}
             with self.assertRaises(RuntimeError):
                 c.download(path,A,DAY,DAY,c.FEEDS,acquire)
@@ -104,7 +104,7 @@ class Tests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 c.download(path,B,DAY,DAY,c.FEEDS,acquire)
 
-    def test_tws_simulata(self):
+    def test_mock_tws(self):
         calls=[]
         class Client:
             def __init__(self, wrapper):
@@ -140,11 +140,11 @@ class Tests(unittest.TestCase):
                 ib.fetch(c.Instrument("X","X",999,"SMART","STK","USD",""),DAY,DAY+c.DAY,"TRADES")
 
     def test_gateway_cli(self):
-        for port, extra in [(4002, []), (4001, ["--porta", "4001"])]:
+        for port, extra in [(4002, []), (4001, ["--port", "4001"])]:
             with self.subTest(port=port), tempfile.TemporaryDirectory() as folder:
-                out = Path(folder) / "dati"
-                argv = ["collector.py", "scarica", A.id, "--dal", str(DAY),
-                        "--al", str(DAY), "--out", str(out), *extra]
+                out = Path(folder) / "data"
+                argv = ["collector.py", "download", A.id, "--start", str(DAY),
+                        "--end", str(DAY), "--out", str(out), *extra]
                 with patch.object(c.sys, "argv", argv), patch.object(c, "tws_factory") as factory:
                     api = factory.return_value
                     api.fetch.side_effect = [{LO: T}, {LO: BID}, {LO: ASK}]
@@ -155,7 +155,7 @@ class Tests(unittest.TestCase):
                     api.disconnect.assert_called_once()
                     self.assertEqual(c.check(out)["full_rows"], 1)
 
-    def test_nessun_dato(self):
+    def test_no_data(self):
         with tempfile.TemporaryDirectory() as folder:
             with self.assertRaises(ValueError):
                 c.export(Path(folder),A,DAY,DAY,"test",["TRADES"],[{"TRADES":{}}])

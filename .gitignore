@@ -13,3 +13,7 @@ __pycache__/
 campioni_m1/
 strumenti.local.csv
 *.log
+
+data/
+**/blocks/
+instruments.local.csv

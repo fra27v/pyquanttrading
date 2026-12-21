@@ -1,4 +1,4 @@
-"""Collector storico M1 con IB Gateway o TWS per singolo conId IBKR. Solo lettura, nessun ordine."""
+"""Read-only M1 historical data collector for one IBKR contract via IB Gateway or TWS."""
 from __future__ import annotations
 
 import argparse
@@ -13,7 +13,7 @@ from dataclasses import asdict, dataclass
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
-CATALOG=Path(__file__).with_name("strumenti.csv")
+CATALOG=Path(__file__).with_name("instruments.csv")
 UTC=timezone.utc
 DAY=timedelta(days=1)
 FEEDS=("TRADES","BID","ASK")
@@ -41,7 +41,7 @@ def catalog(path):
             i=Instrument(**record)
             if (not all((i.id,i.root,i.exchange,i.sec_type,i.currency)) or i.conid<=0
                 or i.id in out or i.sec_type=="CONTFUT"):
-                raise ValueError(f"Identificatore o contratto non valido {i.id}")
+                raise ValueError(f"Invalid ID or contract {i.id}")
             out[i.id]=i
     return out
 
@@ -55,7 +55,7 @@ def iso(ts):
 
 
 def windows(first,final):
-    """Date utente incluse. Confine interno destro escluso."""
+    """Inclusive input dates, exclusive upper bound internally."""
     end=final+DAY
     while first<end:
         right=min(first+7*DAY,end)
@@ -67,32 +67,32 @@ def windows(first,final):
 
 def insert(target,ts,values,lo,hi,kind):
     if ts%60:
-        raise ValueError(f"Fuori minuto {ts}")
+        raise ValueError(f"Timestamp off minute boundary {ts}")
     if not lo<=ts<hi:
         return
     if len(values)!=(5 if kind=="TRADES" else 4):
-        raise ValueError("Numero campi non valido")
+        raise ValueError("Invalid field count")
     v=tuple(float(x) for x in values[:4])
     if not all(math.isfinite(x) and abs(x)<1e15 for x in v):
-        raise ValueError(f"Prezzi non validi {ts}")
+        raise ValueError(f"Invalid prices {ts}")
     if kind=="TRADES":
         vol=float(values[4]) if values[4] is not None else -1
         v+=(vol if math.isfinite(vol) and 0<=vol<1e18 else None,)
     if ts in target and target[ts]!=v:
-        raise ValueError(f"Duplicato discordante {iso(ts)} {kind}")
+        raise ValueError(f"Conflicting duplicate {iso(ts)} {kind}")
     target[ts]=v
 
 
 def last(data,lo,hi):
-    """Vettori del connettore IBKR. Nessuna inferenza di bid/ask da Last."""
+    """Read IBKR arrays without inferring bid or ask from Last."""
     if data.get("source")!="Last" or data.get("chart_step")!=60:
-        raise ValueError("Si richiede source=Last, chart_step=60")
+        raise ValueError("Expected source=Last, chart_step=60")
     arrays=[data[k] for k in ("time","open","high","low","close","volume")]
     rows={}
     for stamp,*values in zip(*arrays,strict=True):
         dt=datetime.fromisoformat(stamp.replace("Z","+00:00"))
         if dt.tzinfo is None or dt.microsecond:
-            raise ValueError(f"Timestamp non valido {stamp}")
+            raise ValueError(f"Invalid timestamp {stamp}")
         insert(rows,int(dt.timestamp()),values,lo,hi,"TRADES")
     return rows
 
@@ -151,7 +151,7 @@ def export(out,i,first,final,source,kinds,blocks):
             for r in combine(i,block):
                 ts=r["ts"]
                 if not lo<=ts<hi or (prev is not None and ts<=prev):
-                    raise ValueError("Minuti duplicati, disordinati o fuori finestra")
+                    raise ValueError("Duplicate, unordered or out-of-range minutes")
                 if prev is None:
                     start=ts
                 elif ts>prev+60:
@@ -166,7 +166,7 @@ def export(out,i,first,final,source,kinds,blocks):
                         flags[flag]=flags.get(flag,0)+1
                 writer.writerow(r)
     if not n:
-        raise ValueError("Nessuna barra nel periodo. Controllare calendario, contratto e permessi")
+        raise ValueError("No bars in range. Check calendar, contract and permissions")
     report=dict(schema=1,instrument=asdict(i),source=source,requested=list(kinds),
                 from_utc=iso(lo),until_exclusive_utc=iso(hi),first=iso(start),last=iso(prev),
                 rows=n,full_rows=full,counts=totals,flags=flags,
@@ -182,23 +182,23 @@ def check(path):
     report=json.loads((path/"report.json").read_text(encoding="utf-8"))
     csvpath=path/"m1.csv"
     if digest(csvpath)!=report["sha256"]:
-        raise ValueError("CSV diverso dal rapporto")
+        raise ValueError("CSV checksum differs from report")
     n=full=0
     prev=None
     with csvpath.open(encoding="utf-8",newline="") as f:
         reader=csv.DictReader(f)
         if reader.fieldnames!=FIELDS:
-            raise ValueError("Schema CSV non valido")
+            raise ValueError("Invalid CSV schema")
         for row in reader:
             ts=int(row["ts"])
             if (ts%60 or (prev is not None and ts<=prev) or iso(ts)!=row["time_utc"]
                 or int(row["conid"])!=report["instrument"]["conid"]):
-                raise ValueError(f"Identità o timestamp incoerente {ts}")
+                raise ValueError(f"Inconsistent contract or timestamp {ts}")
             n+=1
             prev=ts
             full+=int(not row["flags"])
     if n!=report["rows"] or full!=report["full_rows"]:
-        raise ValueError("Conteggio incoerente")
+        raise ValueError("Row count mismatch")
     return report
 
 
@@ -208,8 +208,8 @@ def tws_factory():
         from ibapi.wrapper import EWrapper
         from ibapi.contract import Contract
     except ImportError as exc:
-        raise RuntimeError("Serve ibapi dal pacchetto ufficiale TWS API. "
-                           "Vedere README.md.") from exc
+        raise RuntimeError("Cannot load the official TWS API client. "
+                           f"See README.md. {exc}") from exc
 
     class Historical(EWrapper, EClient):
         def __init__(self):
@@ -231,10 +231,10 @@ def tws_factory():
             self.request_done.set()
 
         def connectionClosed(self):
-            self.halt("Connessione a IB Gateway/TWS chiusa")
+            self.halt("IB Gateway/TWS connection closed")
 
         def error(self, reqId, *args, **kwargs):
-            # IB ha aggiunto errorTime prima di errorCode nelle versioni recenti.
+            # Recent IBKR clients add errorTime before errorCode.
             if len(args) >= 3 and isinstance(args[1], int):
                 code, msg = args[1:3]
             elif len(args) >= 2:
@@ -262,7 +262,7 @@ def tws_factory():
                     v+=(bar.volume,)
                 insert(self.received,int(bar.date),v,self.lo,self.hi,self.feed)
             except Exception as exc:
-                self.issue = f"Errore nella barra {exc}"
+                self.issue = f"Invalid bar {exc}"
                 self.request_done.set()
 
         def historicalDataEnd(self, reqId, start, end):
@@ -272,10 +272,10 @@ def tws_factory():
         def start_local(self, port, client):
             self.connect("127.0.0.1", port, client)
             if self.fatal or not self.isConnected():
-                raise RuntimeError(self.fatal or "IB Gateway/TWS non raggiungibile")
+                raise RuntimeError(self.fatal or "IB Gateway/TWS unreachable")
             threading.Thread(target=self.run, name="tws-data", daemon=True).start()
             if not self.api_ready.wait(20) or self.fatal:
-                raise RuntimeError(self.fatal or "IB Gateway/TWS non ha completato la connessione")
+                raise RuntimeError(self.fatal or "IB Gateway/TWS handshake timed out")
 
         def fetch(self, f, start, end, feed):
             contract = Contract()
@@ -288,7 +288,7 @@ def tws_factory():
             if wait > 0:
                 time.sleep(wait)
             if self.fatal or not self.isConnected():
-                raise RuntimeError(self.fatal or "IB Gateway/TWS non connesso")
+                raise RuntimeError(self.fatal or "IB Gateway/TWS disconnected")
             self.req += 1
             self.received = {}
             self.issue = None
@@ -297,7 +297,7 @@ def tws_factory():
             self.request_done.clear()
             self.active = self.req
             self.last_request = time.monotonic()
-            # Un giorno di margine per i confini di sessione. Taglio successivo in UTC.
+            # Allow an extra day for session boundaries, then trim in UTC.
             duration = f"{(end - start).days + 1} D"
             until = end.strftime("%Y%m%d 00:00:00 UTC")
             try:
@@ -305,7 +305,7 @@ def tws_factory():
                                        feed, 0, 2, False, [])
                 if not self.request_done.wait(120):
                     self.cancelHistoricalData(self.req)
-                    raise TimeoutError("Attesa per il server storico oltre 120 secondi")
+                    raise TimeoutError("Historical data request exceeded 120 seconds")
                 if self.fatal:
                     raise RuntimeError(self.fatal)
                 if self.issue:
@@ -324,14 +324,14 @@ def download(path,i,first,final,kinds,acquire):
     job=path/"job.json"
     if job.exists():
         if json.loads(job.read_text(encoding="utf-8"))!=spec:
-            raise ValueError("Cartella usata per un'altra richiesta. Scegliere una cartella nuova")
+            raise ValueError("Request mismatch. Choose a new output directory")
     elif any(path.iterdir()):
-        raise ValueError("Usare una nuova cartella di destinazione")
+        raise ValueError("Choose a new output directory")
     else:
         write_json(job,spec)
     if (path/"report.json").exists():
         return check(path)
-    cache=path/"blocchi"
+    cache=path/("blocchi" if (path/"blocchi").exists() else "blocks")
     cache.mkdir(exist_ok=True)
 
     def blocks():
@@ -340,16 +340,16 @@ def download(path,i,first,final,kinds,acquire):
             for kind in kinds:
                 fp=cache/f"{a}_{b}_{kind}.json"
                 if not fp.exists():
-                    print(f"{i.id} {a} -> {b} escluso | {kind}", flush=True)
+                    print(f"{i.id} {a} -> {b} exclusive | {kind}", flush=True)
                     stream=acquire(a,b,kind)
                     if not stream:
-                        raise RuntimeError(f"Nessuna barra {kind} per {a} - {b} escluso. Controllare calendario e permessi")
+                        raise RuntimeError(f"No {kind} bars for {a} - {b} exclusive. Check calendar and permissions")
                     write_json(fp,sorted(stream.items()))
                 rows={}
                 for ts,v in json.loads(fp.read_text(encoding="utf-8")):
                     insert(rows,ts,v,epoch(a),epoch(b),kind)
                 if not rows:
-                    raise ValueError(f"Blocco vuoto {fp}")
+                    raise ValueError(f"Empty block {fp}")
                 streams[kind]=rows
             yield streams
     return export(path,i,first,final,"IBKR TWS API",kinds,blocks())
@@ -362,11 +362,11 @@ def run_tws(args,i,feeds):
         if api is None:
             api=tws_factory()
             try:
-                api.start_local(args.porta, args.client)
+                api.start_local(args.port, args.client)
             except (OSError, RuntimeError) as exc:
                 raise RuntimeError(
-                    f"Connessione a 127.0.0.1:{args.porta} (client {args.client}) "
-                    f"fallita. Controllare sessione, porta socket e client ID. {exc}"
+                    f"Connection to 127.0.0.1:{args.port} (client {args.client}) "
+                    f"failed. Check session, socket port and client ID. {exc}"
                 ) from exc
         for attempt in range(3):
             try:
@@ -376,7 +376,7 @@ def run_tws(args,i,feeds):
                     raise
                 time.sleep((20,60)[attempt])
     try:
-        return download(args.out,i,args.dal,args.al,feeds,acquire)
+        return download(args.out,i,args.start,args.end,feeds,acquire)
     finally:
         if api is not None:
             api.disconnect()
@@ -385,50 +385,60 @@ def run_tws(args,i,feeds):
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     sub=parser.add_subparsers(dest="action",required=True)
-    for name in ("scarica","importa"):
+    for name in ("download","import"):
         p=sub.add_parser(name)
-        p.add_argument("id",help="Chiave nel catalogo")
-        p.add_argument("--catalogo",type=Path,default=CATALOG)
-        p.add_argument("--dal",type=date.fromisoformat,required=True,help="Prima data UTC AAAA-MM-GG")
-        p.add_argument("--al",type=date.fromisoformat,required=True,help="Ultima data UTC inclusa, già terminata")
+        p.add_argument("id",help="Instrument ID from catalog")
+        p.add_argument("--catalog",type=Path,default=CATALOG)
+        p.add_argument("--start",type=date.fromisoformat,required=True,help="First UTC date YYYY-MM-DD")
+        p.add_argument("--end",type=date.fromisoformat,required=True,help="Last completed UTC date, inclusive")
         p.add_argument("--out",type=Path,required=True)
-        if name=="scarica":
-            p.add_argument("--porta", type=int, default=4002,
-                           help="Porta socket locale di IB Gateway (paper 4002, live 4001)")
-            p.add_argument("--client", type=int, default=71, help="Client ID IBKR libero (default 71)")
-            p.add_argument("--flussi",default="TRADES,BID,ASK",help="Elenco separato da virgole")
+        if name=="download":
+            p.add_argument("--port", type=int, default=4002,
+                           help="Local socket port for IB Gateway (paper 4002, live 4001)")
+            p.add_argument("--client", type=int, default=71, help="Unused IBKR client ID (default 71)")
+            p.add_argument("--feeds",default="TRADES,BID,ASK",help="Comma-separated feed names")
         else:
             p.add_argument("--json",type=Path,required=True)
-    sub.add_parser("verifica").add_argument("out",type=Path)
-    args=parser.parse_args()
-    if args.action=="verifica":
+    sub.add_parser("verify").add_argument("out",type=Path)
+    # Accept earlier command lines while keeping help in English.
+    argv = sys.argv[1:]
+    if argv:
+        argv[0] = {"scarica": "download", "importa": "import", "verifica": "verify"}.get(argv[0], argv[0])
+    legacy = {"--catalogo": "--catalog", "--dal": "--start", "--al": "--end",
+              "--porta": "--port", "--flussi": "--feeds"}
+    for index, value in enumerate(argv):
+        key, sep, rest = value.partition("=")
+        if key in legacy:
+            argv[index] = legacy[key] + sep + rest
+    args=parser.parse_args(argv)
+    if args.action=="verify":
         r=check(args.out)
     else:
-        if not args.dal<=args.al<datetime.now(UTC).date():
-            raise ValueError("Usare date ordinate e giornate UTC già terminate")
-        i=catalog(args.catalogo).get(args.id)
+        if not args.start<=args.end<datetime.now(UTC).date():
+            raise ValueError("Use ordered dates and completed UTC days")
+        i=catalog(args.catalog).get(args.id)
         if i is None:
-            raise ValueError(f"Strumento assente da {args.catalogo}")
-        if args.action=="scarica":
-            feeds=tuple(k.strip().upper() for k in args.flussi.split(","))
+            raise ValueError(f"Instrument missing from {args.catalog}")
+        if args.action=="download":
+            feeds=tuple(k.strip().upper() for k in args.feeds.split(","))
             if len(set(feeds))!=len(feeds) or not set(feeds)<=set(FEEDS):
-                raise ValueError("Usare TRADES, BID, ASK senza duplicati")
+                raise ValueError("Use TRADES, BID, ASK without duplicates")
             r=run_tws(args,i,feeds)
         else:
             packet=json.loads(args.json.read_text(encoding="utf-8"))
             if packet["instrument"]!=asdict(i):
-                raise ValueError("Contratto del JSON diverso dal catalogo")
-            trades=last(packet["data"],epoch(args.dal),epoch(args.al+DAY))
+                raise ValueError("JSON contract differs from catalog")
+            trades=last(packet["data"],epoch(args.start),epoch(args.end+DAY))
             if not trades:
-                raise ValueError("Nessuna barra nel periodo")
+                raise ValueError("No bars in range")
             args.out.mkdir(parents=True,exist_ok=False)
-            r=export(args.out,i,args.dal,args.al,"IBKR connettore Last",["TRADES"],[{"TRADES":trades}])
-    print(f"{r['instrument']['id']} | {r['first']} - {r['last']} | {r['rows']} barre M1")
-    print("Flussi ricevuti",r["counts"],"| minuti interni assenti",r["internal_gap_minutes"])
-    print("Righe con tre flussi e volume senza segnalazioni",r["full_rows"])
+            r=export(args.out,i,args.start,args.end,"IBKR connector Last",["TRADES"],[{"TRADES":trades}])
+    print(f"{r['instrument']['id']} | {r['first']} - {r['last']} | {r['rows']} M1 bars")
+    print("Received feeds",r["counts"],"| internal missing minutes",r["internal_gap_minutes"])
+    print("Unflagged rows with all feeds and volume",r["full_rows"])
     if r["full_rows"]<r["rows"] or r["internal_gap_minutes"]:
-        print("ATTENZIONE | copertura da verificare",r["flags"])
-    print("CSV e rapporto in",args.out)
+        print("WARNING | check coverage",r["flags"])
+    print("CSV and report in",args.out)
     return 0
 
 
@@ -436,4 +446,4 @@ if __name__=="__main__":
     try:
         sys.exit(main())
     except (ValueError,TypeError,KeyError,RuntimeError,OSError) as exc:
-        sys.exit(f"Errore | {exc}")
+        sys.exit(f"Error | {exc}")

@@ -1,64 +1,95 @@
 # pyquanttrading
-Trading system in python with neural networks and other quantitative methods
 
-## Collector M1 con IB Gateway
+Python tools for quantitative trading research. The first component collects historical one-minute bars for one IBKR contract at a time. It requests TRADES, BID and ASK separately, aligns them by UTC minute and takes volume from trades. It never submits orders.
 
-Il collector scarica barre storiche di un minuto per un singolo contratto IBKR. Richiede separatamente `TRADES`, `BID` e `ASK`, poi li allinea per minuto UTC. Il volume proviene dagli scambi. Il programma legge dati storici e non invia ordini.
+## Set up the Python environment
 
-### Preparazione
+Use Python 3.11 or newer. Run the commands from the repository root. Each checkout has its own Git-ignored `.venv`. The setup script creates it on first use and reuses it on subsequent runs.
 
-1. Usare Python 3.11 o successivo e scaricare il pacchetto ufficiale [TWS API](https://interactivebrokers.github.io/), utilizzato anche da IB Gateway.
-2. Nella cartella `source/pythonclient` del pacchetto eseguire `python -m pip install .`. Usare lo stesso interprete Python per il collector.
-3. Avviare IB Gateway sullo stesso computer, accedere e controllare **Configure → Settings → API → Settings → Socket port**. Il programma usa `127.0.0.1` e parte dalla porta **4002** (paper). Per una sessione live la porta abituale è **4001**. Se il valore configurato è diverso, passarlo con `--porta`. Non occorrono credenziali nel codice.
-4. Dalla radice del repository eseguire i comandi seguenti. I test sono offline e funzionano anche senza `ibapi`.
+For downloads, install or extract the [official IBKR TWS API](https://download2.interactivebrokers.com/installers/tws-api/index.html) separately from IB Gateway. Locate the `source/pythonclient` folder containing `setup.py` or `pyproject.toml`. Adjust the example path below to match your installation. Keep the vendor files outside this repository.
+
+### Windows PowerShell
+
+```powershell
+py -3 setup_env.py --ibapi "C:\TWS API\source\pythonclient"
+.\.venv\Scripts\Activate.ps1
+```
+
+### macOS and Linux
 
 ```bash
+python3 setup_env.py --ibapi "$HOME/IBJts/source/pythonclient"
+source .venv/bin/activate
+```
+
+The script uses the environment's pip to install the local IBKR package and its declared dependencies, checks the collector's IBKR imports and runs `pip check`. Installation may require internet access. Look for `IBKR imports OK` and a successful exit. Rerun setup after updating the vendor package.
+
+**Offline only** — Omit `--ibapi` and its path to create the environment without installing the IBKR client. Tests, JSON import and CSV verification use only the standard library. You can add the client later by running the full setup command.
+
+In a new terminal, repeat just the activation command. Use `deactivate` when finished. If PowerShell blocks activation, replace `python` below with `.\.venv\Scripts\python.exe`. The equivalent on macOS and Linux is `.venv/bin/python`.
+
+### Check your installation
+
+```bash
+python -c "import sys; print(sys.executable)"
 python -m unittest -v
-python collector.py scarica --help
+python collector.py download --help
 ```
 
-### Prima prova sul Micro Nasdaq-100
+The interpreter path should be inside `.venv`. The tests simulate Gateway and do not check market data permissions.
+
+## Download one day of Micro Nasdaq-100 data
+
+Start IB Gateway on the same machine and sign in. Check **Configure → Settings → API → Settings → Socket port**. The collector connects to `127.0.0.1`, using port `4002` for paper by default. For live sessions use `--port 4001` or the port configured in Gateway. No credentials are stored in the project.
 
 ```bash
-python collector.py scarica MNQ_202703 --dal 2026-12-18 --al 2026-12-18 --out dati/nasdaq
-python collector.py verifica dati/nasdaq
+python collector.py download MNQ_202703 --start 2026-12-18 --end 2026-12-18 --out data/nasdaq
+python collector.py verify data/nasdaq
 ```
 
-Controllare i conteggi dei tre flussi e le anomalie in `dati/nasdaq/report.json`. Aprire `dati/nasdaq/m1.csv` per ispezionare i prezzi. Il comando `verifica` opera offline e controlla integrità del file, schema, identificativo, ordine dei minuti e conteggi. Un esito positivo non garantisce la copertura di tutta la seduta.
+Inspect the three feed counts and flags in `data/nasdaq/report.json`. Verification checks the CSV checksum, schema, contract ID, timestamps, order and row counts. Check session coverage separately against the exchange calendar.
 
-Per provare lo stesso codice su Micro Gold cambiano solo la chiave e la cartella.
+To collect Micro Gold, change the instrument ID and output directory.
 
 ```bash
-python collector.py scarica MGC_202702 --dal 2026-12-18 --al 2026-12-18 --out dati/oro
-python collector.py verifica dati/oro
+python collector.py download MGC_202702 --start 2026-12-18 --end 2026-12-18 --out data/gold
+python collector.py verify data/gold
 ```
 
-### Strumenti e intervalli
+## Instruments and date ranges
 
-- Aggiungere una riga a [strumenti.csv](strumenti.csv) o passare `--catalogo strumenti.local.csv`. Usare una chiave `id` univoca. Verificare con IBKR `conid`, `exchange`, `sec_type` e `currency`. Il programma usa questi quattro campi per la richiesta. `root` e `month` sono etichette locali. Per gli strumenti senza scadenza lasciare vuoto `month`.
-- Usare un contratto specifico per ogni scadenza. Il collector non esegue il rollover. Le date UTC sono incluse ed entrambe devono riferirsi a giorni già terminati. Si richiedono anche dati fuori dall'orario regolare.
-- Per richiedere solo le quotazioni usare `--flussi BID,ASK`. Per i soli scambi usare `--flussi TRADES`. Disponibilità e permessi dipendono dallo strumento e dalla sessione. I campi assenti restano vuoti.
-- Per importare offline un pacchetto JSON Last nel formato del collector usare `python collector.py importa MNQ_202703 --json file.json --dal 2026-12-18 --al 2026-12-18 --out dati/import`. Il pacchetto deve contenere `instrument` con i campi del catalogo e `conid` numerico, e `data` con `source="Last"`, `chart_step=60` e vettori `time`, `open`, `high`, `low`, `close`, `volume`. I tempi devono includere il fuso orario.
+- Add a unique ID to [instruments.csv](instruments.csv) or use `--catalog instruments.local.csv` for a private copy. Confirm `conid`, `exchange`, `sec_type` and `currency` with IBKR. The collector uses those fields for requests. The local labels are `root` and `month`. Leave `month` empty for instruments without expiry.
+- Use one contract per expiry. There is no automatic rollover. Both dates are inclusive, completed UTC days. Requests include extended hours.
+- Use `--feeds BID,ASK` for quotes only or `--feeds TRADES` for trades only. Coverage depends on the instrument and account permissions.
+- Earlier Italian commands and options still work. The bundled catalog has moved from `strumenti.csv` to `instruments.csv`. Update any explicit references to that file.
 
-### Output
+## Offline import
 
-| Campo o file | Contenuto |
+```bash
+python collector.py import MNQ_202703 --json file.json --start 2026-12-18 --end 2026-12-18 --out data/import
+```
+
+Use a new directory. The JSON object must include `instrument` matching the catalog entry with numeric `conid`, and `data` with `source="Last"`, `chart_step=60` and equal-length arrays for `time`, `open`, `high`, `low`, `close` and `volume`. Supply ISO 8601 timestamps with a time zone. Last data leaves bid and ask empty.
+
+## Output
+
+| File or column | Contents |
 |---|---|
-| `m1.csv` | Una riga per minuto osservato, in ordine crescente |
-| `ts`, `time_utc` | Inizio minuto in secondi Unix e in ISO 8601 UTC |
-| `trade_o` … `trade_c`, `volume` | Apertura, massimo, minimo, chiusura e volume riportato dal broker |
-| `bid_o` … `bid_c`, `ask_o` … `ask_c` | Due serie distinte di quotazioni, senza profondità del book |
-| `flags` | Flussi assenti, OHLC incoerenti, volume assente e lati incrociati all'apertura o alla chiusura |
-| `report.json` | Intervallo, conteggi, lacune e impronta SHA-256 del CSV |
-| `job.json`, `blocchi/` | Parametri del download e dati per la ripresa |
+| `m1.csv` | One row per observed minute in ascending order |
+| `ts`, `time_utc` | Minute start as Unix seconds and ISO 8601 UTC |
+| `trade_o` … `trade_c`, `volume` | Trade OHLC and reported volume |
+| `bid_o` … `bid_c`, `ask_o` … `ask_c` | Separate quote bars without order book depth |
+| `flags` | Missing feeds or volume, inconsistent OHLC, crossed opening or closing quotes |
+| `report.json` | Range, counts, gaps and CSV SHA-256 checksum |
+| `job.json`, `blocks/` | Download parameters and cached responses for resuming |
 
-Se manca ogni flusso per un minuto non si genera una barra. Il rapporto evidenzia i minuti interni mancanti e i margini prima e dopo le osservazioni. Controllare le pause previste dal calendario di borsa. Gli estremi del bid e dell'ask possono essere raggiunti in momenti diversi. Un volume pari a zero si distingue da un volume assente.
+Missing values stay blank. Zero volume is distinct from missing volume. Minutes with no observations are omitted. The report lists internal gaps and the time before and after the observed range. Bid and ask extremes can occur at different times.
 
-### Se il download si interrompe
+## Troubleshooting and resuming
 
-- Verificare la porta di IB Gateway e, in caso di conflitto, scegliere un client ID libero con `--client 72`. Un errore sui dati richiede di controllare il messaggio IBKR, le autorizzazioni, il contratto e le date.
-- I blocchi riusciti sono salvati per flusso. Un flusso richiesto vuoto arresta il download, anche in un intervallo interamente festivo. Rilanciare lo stesso comando per riprendere. L'assenza di `report.json` indica un lavoro incompleto.
-- Una cartella completa viene verificata e riusata. Per scaricare nuovamente o per cambiare richiesta usare una cartella nuova. Non eseguire due processi sulla stessa cartella.
-- Conservare dati di mercato e configurazioni personali fuori dal controllo di versione. La cartella `dati/` è ignorata da Git.
+- If the connection fails, check the session and socket port. Use `--client 72` if client ID 71 is busy. For data errors check the IBKR message, permissions, contract and dates.
+- The collector caches each successful feed per window. An empty requested feed stops the job, including over holidays. A missing `report.json` means the job is incomplete. Rerun the same command to resume. Older downloads can reuse their existing `blocchi/` cache.
+- Completed folders are verified and reused. Choose a new folder to refresh data or change the request. Never run two jobs in the same folder.
+- Keep market data and personal settings out of version control. Git ignores `data/`, `.venv/` and `instruments.local.csv`.
 
-Documentazione IBKR sulle [barre storiche](https://www.interactivebrokers.com/docs/tws-api/doc/md/historical-bars), sui [limiti](https://www.interactivebrokers.com/docs/tws-api/doc/md/market-data-limitations) e sui [future scaduti](https://www.interactivebrokers.com/docs/tws-api/contracts/futures).
+See the IBKR documentation on [historical bars](https://www.interactivebrokers.com/docs/tws-api/doc/md/historical-bars), [data limitations](https://www.interactivebrokers.com/docs/tws-api/doc/md/market-data-limitations) and [expired futures](https://www.interactivebrokers.com/docs/tws-api/contracts/futures).
