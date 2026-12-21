@@ -1,0 +1,164 @@
+"""Contratto del primo incremento. Nessuna connessione durante i test."""
+import io
+from contextlib import redirect_stdout
+from types import SimpleNamespace
+from unittest.mock import patch
+import tempfile
+import unittest
+from datetime import date
+from pathlib import Path
+import collector as c
+
+DAY=date(2026,12,18)
+LO=c.epoch(DAY)
+CAT=c.catalog(c.CATALOG)
+A=CAT["MNQ_202703"]
+B=CAT["MGC_202702"]
+T=(100.,103.,98.,101.,37)
+BID=(99.,102.,97.,100.)
+ASK=(101.,104.,99.,102.)
+
+
+class Tests(unittest.TestCase):
+    def test_config_terzo_strumento(self):
+        item=c.Instrument("XYZ","XYZ",1234,"SMART","STK","EUR","")
+        for instr in (A,B,item):
+            rows=list(c.combine(instr,{"TRADES":{LO:T},"BID":{LO:BID},"ASK":{LO:ASK}}))
+            self.assertEqual(len(rows),1)
+            r=rows[0]
+            self.assertEqual((r["conid"],r["time_utc"],r["volume"],r["bid_c"],r["ask_c"],r["flags"]),
+                             (instr.conid,"2026-12-18T00:00:00Z",37,100,102,""))
+
+    def test_unione_senza_riempimento(self):
+        rows=list(c.combine(A,{"BID":{LO:BID},"ASK":{LO+60:ASK},"TRADES":{LO:T}}))
+        self.assertEqual(len(rows),2)
+        self.assertIsNone(rows[0]["ask_c"])
+        self.assertIsNone(rows[1]["trade_o"])
+        self.assertIsNone(rows[1]["volume"])
+        self.assertIn("missing_BID",rows[1]["flags"])
+
+    def test_duplicati_e_confini(self):
+        stream={}
+        for ts in (LO-60,LO,LO,LO+60):
+            c.insert(stream,ts,T,LO,LO+60,"TRADES")
+        self.assertEqual(stream,{LO:T})
+        with self.assertRaises(ValueError):
+            c.insert(stream,LO,T[:4]+(40,),LO,LO+60,"TRADES")
+        with self.assertRaises(ValueError):
+            c.insert(stream,LO+1,T,LO,LO+60,"TRADES")
+
+    def test_volume_e_ohlc(self):
+        x={}
+        c.insert(x,LO,(1,1,1,2,-1),LO,LO+60,"TRADES")
+        row=next(c.combine(A,{"TRADES":x}))
+        self.assertIsNone(row["volume"])
+        self.assertIn("ohlc_TRADES",row["flags"])
+        self.assertIn("missing_volume",row["flags"])
+        c.insert(x,LO+60,T[:4]+(0,),LO,LO+120,"TRADES")
+        self.assertEqual(x[LO+60][-1],0)
+
+    def test_bid_ask_incrociati(self):
+        row=next(c.combine(A,{"BID":{LO:ASK},"ASK":{LO:BID},"TRADES":{LO:T}}))
+        self.assertIn("cross_open",row["flags"])
+        self.assertIn("cross_close",row["flags"])
+
+    def test_schema_last(self):
+        d=dict(source="Last",chart_step=60,time=[c.iso(LO)],open=[100],high=[103],low=[98],close=[101],volume=[37])
+        self.assertEqual(c.last(d,LO,LO+60),{LO:T})
+        for bad in ({"source":"MidPoint"},{"chart_step":300},{"open":[]},{"time":["2026-12-18T00:00:00"]}):
+            with self.assertRaises(ValueError):
+                c.last(dict(d,**bad),LO,LO+60)
+
+    def test_finestre(self):
+        spans=list(c.windows(DAY,date(2027,1,2)))
+        self.assertEqual(sum((b-a).days for a,b in spans),16)
+        self.assertTrue(all(b==y for (a,b),(y,z) in zip(spans,spans[1:])))
+
+    def test_rapporto_buco(self):
+        with tempfile.TemporaryDirectory() as folder:
+            out=Path(folder)
+            d={"TRADES":{LO:T,LO+120:T}}
+            r=c.export(out,A,DAY,DAY,"test",["TRADES"],[d])
+            self.assertEqual((r["rows"],r["full_rows"],r["internal_gap_minutes"]),(2,0,1))
+            self.assertEqual(c.check(out)["rows"],2)
+            csvpath=out/"m1.csv"
+            csvpath.write_bytes(csvpath.read_bytes()+b" ")
+            with self.assertRaises(ValueError):
+                c.check(out)
+
+    def test_ripresa(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path=Path(folder)/"d"
+            calls=[]
+            def acquire(a,b,feed):
+                calls.append(feed)
+                if feed=="ASK" and len(calls)==3:
+                    raise RuntimeError("errore simulato")
+                return {LO:dict(TRADES=T,BID=BID,ASK=ASK)[feed]}
+            with self.assertRaises(RuntimeError):
+                c.download(path,A,DAY,DAY,c.FEEDS,acquire)
+            self.assertFalse((path/"report.json").exists())
+            r=c.download(path,A,DAY,DAY,c.FEEDS,acquire)
+            self.assertEqual(calls,["TRADES","BID","ASK","ASK"])
+            self.assertEqual(r["full_rows"],1)
+            with self.assertRaises(ValueError):
+                c.download(path,B,DAY,DAY,c.FEEDS,acquire)
+
+    def test_tws_simulata(self):
+        calls=[]
+        class Client:
+            def __init__(self, wrapper):
+                self.wrapper=wrapper
+
+            def isConnected(self):
+                return True
+
+            def reqHistoricalData(self,req,contract,end,duration,bar,feed,rth,fmt,live,options):
+                calls.append((contract.conId,contract.exchange,contract.secType,contract.currency,
+                              contract.includeExpired,bar,feed,rth,fmt,live))
+                if contract.conId==999:
+                    self.wrapper.error(req,1780000000,162,"no permissions","")
+                    return
+                for stamp in [LO-60,LO,LO+86400]:
+                    self.wrapper.historicalData(req,SimpleNamespace(date=str(stamp),open=10,
+                                               high=11,low=8,close=9,volume=100))
+                self.wrapper.historicalDataEnd(req,"","")
+
+        mock={"ibapi":SimpleNamespace(),"ibapi.client":SimpleNamespace(EClient=Client),
+              "ibapi.wrapper":SimpleNamespace(EWrapper=type("Wrapper",(),{})),
+              "ibapi.contract":SimpleNamespace(Contract=SimpleNamespace)}
+        with patch.dict("sys.modules",mock),patch.object(c.time,"sleep"):
+            ib=c.tws_factory()
+            for item in (A,B,c.Instrument("XYZ","XYZ",123,"SMART","STK","EUR","")):
+                for kind in c.FEEDS:
+                    bars=ib.fetch(item,DAY,DAY+c.DAY,kind)
+                    self.assertEqual(list(bars),[LO])
+                    self.assertEqual(bars[LO],(10,11,8,9,100) if kind=="TRADES" else (10,11,8,9))
+                    self.assertEqual(calls[-1],(item.conid,item.exchange,item.sec_type,item.currency,
+                                     item.sec_type=="FUT","1 min",kind,0,2,False))
+            with self.assertRaisesRegex(RuntimeError,"162"):
+                ib.fetch(c.Instrument("X","X",999,"SMART","STK","USD",""),DAY,DAY+c.DAY,"TRADES")
+
+    def test_gateway_cli(self):
+        for port, extra in [(4002, []), (4001, ["--porta", "4001"])]:
+            with self.subTest(port=port), tempfile.TemporaryDirectory() as folder:
+                out = Path(folder) / "dati"
+                argv = ["collector.py", "scarica", A.id, "--dal", str(DAY),
+                        "--al", str(DAY), "--out", str(out), *extra]
+                with patch.object(c.sys, "argv", argv), patch.object(c, "tws_factory") as factory:
+                    api = factory.return_value
+                    api.fetch.side_effect = [{LO: T}, {LO: BID}, {LO: ASK}]
+                    with redirect_stdout(io.StringIO()):
+                        self.assertEqual(c.main(), 0)
+                    api.start_local.assert_called_once_with(port, 71)
+                    self.assertEqual([x.args[-1] for x in api.fetch.call_args_list], list(c.FEEDS))
+                    api.disconnect.assert_called_once()
+                    self.assertEqual(c.check(out)["full_rows"], 1)
+
+    def test_nessun_dato(self):
+        with tempfile.TemporaryDirectory() as folder:
+            with self.assertRaises(ValueError):
+                c.export(Path(folder),A,DAY,DAY,"test",["TRADES"],[{"TRADES":{}}])
+
+if __name__=="__main__":
+    unittest.main()

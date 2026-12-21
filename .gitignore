@@ -1,0 +1,15 @@
+dati/
+__pycache__/
+*.pyc
+*.keras
+*.part
+**/blocchi/
+**/m1.csv
+**/report.json
+**/job.json
+.env
+.venv/
+.env.*
+campioni_m1/
+strumenti.local.csv
+*.log
