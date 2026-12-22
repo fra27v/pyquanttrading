@@ -119,3 +119,33 @@ Missing values stay blank. Zero volume is distinct from missing volume. Minutes 
 - Keep market data and personal settings out of version control. Git ignores `data/`, `.venv/` and `instruments.local.csv`.
 
 See the IBKR documentation on [historical bars](https://www.interactivebrokers.com/docs/tws-api/doc/md/historical-bars), [data limitations](https://www.interactivebrokers.com/docs/tws-api/doc/md/market-data-limitations) and [expired futures](https://www.interactivebrokers.com/docs/tws-api/contracts/futures).
+
+## Offline M1 benchmark
+
+Run inside the project environment. On Windows run `python setup_env.py` once after updating to install the time zone database. On other platforms without system time zone data, run `python -m pip install tzdata`. No Gateway session or upload is needed.
+
+```powershell
+python benchmark.py data/xnas/XNAS_M1_2025-01-01_2025-12-31.csv
+python benchmark.py data/xnas --quantity 30 --fee 3
+python benchmark.py data/xnas data/gold --out benchmarks
+python benchmark.py data/qqq --zone America/New_York --session 09:30-16:00 --step 10
+```
+
+Pass one or more files or directories. A directory selects its immediate `*_M1_*.csv` children. Use the collector's UTC Unix seconds, ascending unique minutes, volume and bid/ask OHLC. Run `collector.py verify` separately to check the original checksum. Each CSV runs independently. Overlapping files are never pooled and positions do not carry into another file.
+
+Open the HTML file in the adjacent `benchmarks/` folder or the directory selected with `--out`. A matching JSON contains the same results for further processing. The suffix depends on source content, settings and results so different experiments can coexist. Both outputs are ignored by Git.
+
+### Reading the market tables
+
+- Defaults use 09:00 inclusive to 17:30 exclusive in Europe/Rome. Set a single same-day session per market. All measurements and simulated fills use only this window. Local clock hours include partial hours. US overlap follows 09:30–16:00 America/New_York with DST, without a holiday calendar.
+- Spreads use ask close minus bid close in price units and basis points of the closing midpoint. These are bar-based estimates because the quotes may update at different times. Missing, nonpositive, inconsistent or crossed quote bars are excluded. Reported volume includes zeros and excludes blanks, independently of quote availability. Percentiles use linear interpolation.
+- Intraday volatility is the sample standard deviation of consecutive same-day one-minute midpoint log returns in percent. Daily volatility uses close-to-close log returns in percent. Neither is annualized. Open-to-close changes and overnight gaps use simple percentages. A gap compares the new opening midpoint to the previous closing midpoint. The report includes signed and absolute distributions, nonzero frequency and a count at or above 0.5% in magnitude.
+- Daily measures require full minute coverage and valid endpoints. Incomplete sessions break daily comparisons. Whole missing dates are indistinguishable from closures. Weekends count as one transition. Corporate actions and contract changes are not adjusted by the script.
+
+### Reading the baseline
+
+- Every five minutes from session start, simulate an independent long at ask open and short at bid open. Change the interval with `--step`. Targets and stops are equally distant from the entry at 0.5%, 1%, 2%, 3% and 5%. Long exits use bid, short exits use ask. Spread is already reflected in these prices.
+- Search from the entry minute onward, carrying across sessions. Orders are assumed inactive outside the selected window. An opening quote beyond a threshold fills at that opening quote. Otherwise assume a fill at the first touched threshold. When both levels are touched inside one bar and the open settles neither, the result is ambiguous.
+- Invalid quotes or missing minutes in the expected path invalidate the trial. A shortened session can therefore invalidate a carried position. Pending means neither threshold was reached by the end of the file. Inspect these counts before comparing win rates. Time to TP and SL uses elapsed wall-clock minutes including nights, with zero for an entry-bar hit.
+- Win percentage is 100 × TP / (TP + SL). It measures first touches before fees. Mean net is average signed price movement times quantity less two flat per-order fees on resolved trials. Defaults are one unit and zero fees. The example with 30 units and a fee of 3 assumes 6 in total costs per round trip. Set the fee in quote currency. This is a scenario, not an automatic broker tariff. For futures convert quantity to total currency exposure per price point.
+- Trials overlap and are statistically dependent. These results do not represent portfolio returns. There is no order book depth, slippage, short availability, financing or capital constraint model. Empty statistics display a dash in HTML and null in JSON.

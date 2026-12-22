@@ -35,6 +35,8 @@ def main():
         run("-m", "pip", "install", str(client))
         run("-c", "from ibapi.client import EClient; from ibapi.wrapper import EWrapper; "
             "from ibapi.contract import Contract; print('IBKR imports OK')")
+    if os.name == "nt":
+        run("-m", "pip", "install", "tzdata")
     run("-m", "pip", "check")
     print(f"Project interpreter: {python}")
 
