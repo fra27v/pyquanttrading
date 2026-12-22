@@ -147,7 +147,7 @@ Open the HTML file in the adjacent `benchmarks/` folder or the directory selecte
 - Every five minutes from session start, simulate an independent long at ask open and short at bid open. Change the interval with `--step`. Targets and stops are equally distant from the entry at 0.5%, 1%, 2%, 3% and 5%. Long exits use bid, short exits use ask. Spread is already reflected in these prices.
 - Search from the entry minute onward, carrying across sessions. Orders are assumed inactive outside the selected window. An opening quote beyond a threshold fills at that opening quote. Otherwise assume a fill at the first touched threshold. When both levels are touched inside one bar and the open settles neither, the result is ambiguous.
 - Continuity follows the selected policy below. Pending means neither threshold was reached by the end of the file. Inspect these counts before comparing win rates. Time to TP and SL uses elapsed wall-clock minutes including nights, with zero for an entry-bar hit.
-- Win percentage is 100 × TP / (TP + SL). It measures first touches before fees. Mean net is average signed price movement times quantity less two flat per-order fees on resolved trials. Defaults are one unit and zero fees. The example with 30 units and a fee of 3 assumes 6 in total costs per round trip. Set the fee in quote currency. This is a scenario, not an automatic broker tariff. For futures convert quantity to total currency exposure per price point.
+- Win percentage is 100 × TP / (TP + SL). It measures first touches before fees. Mean net is average signed price movement times quantity less two per-order fees on resolved trials. Defaults are one unit and zero fees. The example with 30 units and a fee of 3 assumes 6 in total costs per round trip. Set the fee in quote currency. This is a scenario, not an automatic broker tariff. For futures convert quantity to total currency exposure per price point.
 - Trials overlap and are statistically dependent. These results do not represent portfolio returns. There is no order book depth, slippage, short availability, financing or capital constraint model. Empty statistics display a dash in HTML and null in JSON.
 
 ### Missing minutes and short sessions
@@ -173,7 +173,19 @@ The continuity table counts trials crossing isolated holes (bridged) and short s
 All policies now use only positive, finite, uncrossed bid and ask opens for entry. High, low, close, volume and trade prices never decide whether to enter. The entry minute itself counts towards the exit search.
 
 - Long positions use only bid open/high/low. Shorts use only ask open/high/low. An unusable opposite quote, a crossed spread during a position or a missing close can flag the market bar without stopping a trial. This assumes the required side remains reliable when the other side disagrees.
-- A known opening fill takes priority even with missing extrema. If a valid high/low range stays inside both barriers, a missing open alone does not stop the search. If the range touches a barrier and the open is unknown, the fill cannot be priced. Partial or inconsistent extrema without a decisive open also invalidate the trial. An entirely absent side can be bridged under the default policy.
+- A known opening fill takes priority even with missing extrema. If a valid high/low range stays inside both barriers, a missing open alone does not stop the search. If the range touches a barrier and the open is unknown, the fill cannot be priced. Partial or inconsistent extrema normally invalidate the trial, with the isolated exception below. An entirely absent side can be bridged under the default policy.
 - The market tables retain the original two-sided checks. Top-level quality counts describe those checks. Use exit_quality for actual side-specific skipped bars and bridges. The continuity table separates invalid_gap (blocked session or minute transition) from invalid_exit (insufficient exit-side data). Their sum equals invalid. The with_anomaly count includes trials encountering a flagged observed quote. Its subset resolved_with_anomaly reached a priced TP or SL. These counters do not imply that the quote changed the outcome.
 
 For comparisons with older reports, rerun all years under the same benchmark version. Even strict now evaluates exit data separately for each direction.
+
+### Shorter horizons and exit diagnostics
+
+```powershell
+python benchmark.py data/xnas --levels 0.5 0.75 1 1.5 2 --quantity 100 --fee 3 --fee-rate 0.0005
+```
+
+Levels are percentages, symmetric around the entry. They do not impose a time limit. The defaults remain available for historical comparisons. The example uses 100 units and charges the greater of 3 currency units and 0.05% of each order value, separately on entry and exit. It excludes other fees. Use the same command with `--policy resume` to disable partial-bar assumptions.
+
+- **median_minutes** combines all resolved wins and losses in elapsed minutes. **same_day_pct** is the percentage of resolved trades closed on their local entry date.
+- **bridge-invalid** can now continue through one partial or inconsistent exit bar between complete same-side bars exactly one minute apart in the same session. Every available positive finite OHLC observation must lie strictly inside the trade thresholds. An unseen touch remains possible. Known opening fills take priority. Consecutive damaged bars do not qualify. No prices are interpolated.
+- **partial_trials** counts affected trials once per configuration. **resolved_partial** counts those that later resolve. **exit_issues** lists local timestamps, sides, raw OHLC, causes and impact across all tested levels. The HTML shows the top 20. Invalidations count exit failures, excluding session breaks. Assumed continuations count events and can exceed the number of trials.

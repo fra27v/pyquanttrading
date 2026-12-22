@@ -148,3 +148,25 @@ class SideValidationTests(unittest.TestCase):
         long, short = self.run_rows([[100]*8, [100,100,100,""]*2,
                                      [100,100,100,""]*2, [102]*8])
         self.assertEqual((long["TP"],short["SL"]),(1,1))
+
+    def test_partial_ask_inside_and_outside(self):
+        for high, expected in [(100, "TP"),(102, "invalid_exit")]:
+            rows = [[100]*8, [100]*4+[100,high,"",100], [98]*8]
+            long, short = self.run_rows(rows)
+            self.assertEqual(short[expected],1)
+            self.assertEqual(long["SL"],1)
+            self.assertEqual(short["partial_trials"],int(high==100))
+
+    def test_partial_bar_does_not_hide_open_fill(self):
+        _, short = self.run_rows([[100]*8,[100]*4+[103,103,"",103],[98]*8])
+        self.assertEqual(short["mean_net"],-3)
+
+    def test_consecutive_partial_bars(self):
+        _, short = self.run_rows([[100]*8]+[[100]*4+[100,100,"",100]]*2+[[98]*8])
+        self.assertEqual(short["invalid_exit"],1)
+
+    def test_order_fees_and_duration(self):
+        r=b.simulate([0,60], b.TouchIndex([(100,)*4,(102,)*4]), [(0,100)],
+                     "LONG",1,60,3,[3,3],dates=[1,1],fee_rate=0.0005)
+        self.assertAlmostEqual(r["mean_net"],120-3-3.06)
+        self.assertEqual((r["median_minutes"],r["same_day_pct"]),(1,100))

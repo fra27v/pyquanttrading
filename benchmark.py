@@ -128,17 +128,61 @@ def session_paths(times, quotes, dates, minutes, start, end, policy):
     return keep, breaks, bridges, early
 
 
+def issue(row, prefix):
+    raw = [row.get(prefix+"_"+k) for k in "ohlc"]
+    o, h, l, _ = map(positive, raw)
+    bad = [name for name, x in zip(("open","high","low"),(o,h,l)) if x is None]
+    reason = "missing_or_nonpositive_" + "_".join(bad) if bad else (
+        "inverted_range" if h < l else "open_outside_range")
+    return dict(reason=reason, **dict(zip(("open","high","low","close"),raw)))
+
+
+def isolated_ranges(times, dates, bars, issues):
+    """Bound surviving observations only for isolated partial exit bars."""
+    def complete(i):
+        b = bars[i]
+        return b and b[0] is not None and math.isfinite(b[1])
+    bounds = {}
+    for i in range(1,len(bars)-1):
+        bar = bars[i]
+        if (not bar or math.isfinite(bar[1]) or not complete(i-1) or not complete(i+1)
+                or dates[i-1] != dates[i+1] or times[i]-times[i-1] != 60
+                or times[i+1]-times[i] != 60):
+            continue
+        detail = issues[times[i]]
+        prices = [positive(detail[k]) for k in ("open","high","low","close")]
+        valid = [x for x in prices if x is not None]
+        if valid:
+            bounds[times[i]] = min(valid), max(valid)
+    return bounds
+
+
 def simulate(times, quotes, entries, side, level, quantity, fee, breaks,
-             bridges=None, early=None, anomalies=None):
+             bridges=None, early=None, anomalies=None, bounds=None, issues=None, dates=None, fee_rate=0):
     wins, losses, pnl = [], [], []
     ambiguous = invalid = pending = 0
     post_gap_exits = bridged = carried = 0
     blocked = affected = resolved_affected = 0
+    partial = resolved_partial = same_day = 0
+    def audit(index, key):
+        if issues is not None:
+            detail = issues[times[index]]
+            detail[key] = detail.get(key, 0) + 1
+
     long = side == "LONG"
     for i, price in entries:
         delta = price * level / 100
         lo, hi = price-delta, price+delta
         j = quotes.first(i, lo, hi)
+        used_partial = False
+        while j is not None and j < breaks[i] and bounds and times[j] in bounds:
+            low, high = bounds[times[j]]
+            if low <= lo or high >= hi:
+                break
+            audit(j, "assumed_continuations")
+            used_partial = True
+            j = quotes.first(j+1, lo, hi)
+        partial += int(used_partial)
         last = len(times)-1 if j is None else j
         encountered = anomalies is not None and anomalies[min(last+1, breaks[i])] > anomalies[i]
         affected += int(encountered)
@@ -155,12 +199,14 @@ def simulate(times, quotes, entries, side, level, quantity, fee, breaks,
             continue
         bar = quotes.bars[j]
         if bar is None:
+            audit(j, "invalidations")
             invalid += 1
             continue
         o, h, l, _ = bar
         if o is not None and (o <= lo or o >= hi):
             exit_price = o
         elif o is None or not math.isfinite(h):
+            audit(j, "invalidations")
             invalid += 1
             continue
         elif l <= lo and h >= hi:
@@ -170,15 +216,22 @@ def simulate(times, quotes, entries, side, level, quantity, fee, breaks,
             exit_price = hi if h >= hi else lo
         if bridges is not None and j > i and bridges[j] > bridges[j-1]:
             post_gap_exits += 1
+        resolved_partial += int(used_partial)
+        if dates is not None:
+            same_day += int(dates[i] == dates[j])
         resolved_affected += int(encountered)
         move = (exit_price-price) * (1 if long else -1)
         (wins if move > 0 else losses).append((times[j]-times[i])/60)
-        pnl.append(move*quantity - 2*fee)
+        costs = sum(max(fee, x*quantity*fee_rate) for x in (price, exit_price))
+        pnl.append(move*quantity - costs)
     return dict(side=side, target_pct=level, entries=len(entries), TP=len(wins), SL=len(losses),
                 ambiguous=ambiguous, invalid=invalid, pending=pending,
                 bridged=bridged, early_carry=carried, post_gap_exits=post_gap_exits,
                 invalid_gap=blocked, invalid_exit=invalid-blocked,
                 with_anomaly=affected, resolved_with_anomaly=resolved_affected,
+                partial_trials=partial, resolved_partial=resolved_partial,
+                median_minutes=stats.median(wins+losses) if pnl else None,
+                same_day_pct=100*same_day/len(pnl) if pnl and dates is not None else None,
                 win_pct=100*len(wins)/len(pnl) if pnl else None,
                 mean_net=stats.fmean(pnl) if pnl else None,
                 TP_minutes=summary(wins), SL_minutes=summary(losses))
@@ -193,6 +246,7 @@ def analyze(path, args):
     days = defaultdict(list)
     times, quotes, dates, minutes = [], [], [], []
     sides = ([], [])
+    details = ({}, {})
     openings = {}
     anomalies = [0]
     previous = None
@@ -211,6 +265,9 @@ def analyze(path, args):
             i = len(times)
             bid = exit_bar(row, "bid")
             ask = exit_bar(row, "ask")
+            for index, bar in enumerate((bid,ask)):
+                if not bar or bar[0] is None or not math.isfinite(bar[1]):
+                    details[index][ts] = issue(row, ("bid","ask")[index])
             sides[0].append(bid)
             sides[1].append(ask)
             anomalies.append(anomalies[-1] + int(q is None))
@@ -276,6 +333,9 @@ def analyze(path, args):
     keep, breaks, bridges, early = session_paths(times,quotes,dates,minutes,start,end,policy)
     results = []
     side_quality = {}
+    diagnostics = []
+    levels = getattr(args,"levels",LEVELS)
+    rate = getattr(args,"fee_rate",0)
     for side, index in (("LONG",0), ("SHORT",1)):
         bars = sides[index]
         # Only an entirely absent O/H/L can be skipped. Never discard a known open.
@@ -286,13 +346,22 @@ def analyze(path, args):
         entries = [(k,openings[i][1-index]) for k,i in enumerate(indices) if i in openings]
         side_quality[side] = dict(skipped_exit_bars=len(times)-len(indices),
                                   bridged_minutes=holes[-1])
-        for level in LEVELS:
+        issues = details[index]
+        bounds = isolated_ranges(times,dates,bars,issues) if policy == "bridge-invalid" else {}
+        sim_dates = [dates[i] for i in indices]
+        for level in levels:
             results.append(simulate(timeline,tree,entries,side,level,args.quantity,args.fee,
-                                    stops,holes,carries,counts))
+                                    stops,holes,carries,counts,bounds,issues,sim_dates,rate))
+        for ts, info in issues.items():
+            diagnostics.append(dict(side=side, time=datetime.fromtimestamp(ts,zone).isoformat(),
+                                    invalidations=info.get("invalidations",0),
+                                    assumed_continuations=info.get("assumed_continuations",0),
+                                    **{k:info[k] for k in ("reason","open","high","low","close")}))
+    diagnostics.sort(key=lambda d: (-d["invalidations"],-d["assumed_continuations"]))
     with path.open("rb") as f:
         digest = hashlib.file_digest(f,"sha256").hexdigest()
-    return dict(exit_quality=side_quality, file=path.name, sha256=digest, settings=dict(policy=policy, zone=args.zone, session=args.session,
-                step=args.step, quantity=args.quantity, fee=args.fee),
+    return dict(exit_issues=diagnostics, exit_quality=side_quality, file=path.name, sha256=digest, settings=dict(levels=list(levels),policy=policy, zone=args.zone, session=args.session,
+                step=args.step, quantity=args.quantity, fee=args.fee, fee_rate=rate),
                 quality=dict(bridged_minutes=bridges[-1], masked_quotes=len(times)-len(keep),
                              early_transitions=early[-1], days=len(days), minutes=len(times), invalid_quotes=excluded,
                              missing_volume=missing_volume, incomplete_days=incomplete,
@@ -333,10 +402,10 @@ def render(report):
     html += table([report["quality"]])
     html += """<h2>Symmetric first touch</h2>
     <p>Independent overlapping entries. Win % counts TP and SL only. Mean net uses resolved
-    outcomes in quote currency after the configured fee per order. Zero fee means gross.
+    outcomes in quote currency after the larger of the minimum and proportional fee per order. Both zero means gross.
     No slippage or financing. Ambiguous, invalid and pending outcomes are excluded.</p>"""
     sims = report["simulations"]
-    audit = ("bridged","early_carry","post_gap_exits","invalid_gap","invalid_exit",
+    audit = ("partial_trials","resolved_partial","bridged","early_carry","post_gap_exits","invalid_gap","invalid_exit",
              "with_anomaly","resolved_with_anomaly")
     html += table([{k:v for k,v in s.items() if k not in audit and not isinstance(v,dict)} for s in sims])
     html += """<h2>Continuity checks</h2><p>Bridged and early carry count trials passing
@@ -345,6 +414,9 @@ def render(report):
     html += table([dict(side=k,**v) for k,v in report["exit_quality"].items()])
     html += "<p>Invalid gap counts blocked transitions. Invalid exit counts insufficient exit-side data. With anomaly counts trials encountering a flagged quote, including resolved trials.</p>"
     html += table([{k:s[k] for k in ("side","target_pct",*audit)} for s in sims])
+    if report["exit_issues"]:
+        html += "<h2>Exit quote diagnostics</h2><p>Top 20 bars by invalidations across all levels. Full list in JSON. Partial trials assume no hidden touch on isolated damaged bars.</p>"
+        html += table(report["exit_issues"][:20])
     html += "<h2>Elapsed minutes to TP or SL</h2><p>Includes closed hours. Zero means the entry bar.</p>"
     html += table([dict(side=s["side"],target_pct=s["target_pct"],hit=k,**s[k+"_minutes"])
                    for s in sims for k in ("TP","SL")])
@@ -372,10 +444,17 @@ def main():
     parser.add_argument("--zone", default="Europe/Rome")
     parser.add_argument("--session", default="09:00-17:30")
     parser.add_argument("--step", type=int, default=5)
+    parser.add_argument("--levels", nargs="+", type=float, default=LEVELS,
+                        help="Symmetric distances in percent, e.g. --levels 0.5 0.75 1 1.5 2")
     parser.add_argument("--quantity", type=int, default=1)
-    parser.add_argument("--fee", type=float, default=0, help="Flat cost per order in quote currency")
+    parser.add_argument("--fee", type=float, default=0, help="Flat fee or minimum per order")
+    parser.add_argument("--fee-rate", type=float, default=0, help="Decimal rate on each order value")
     parser.add_argument("--out", type=Path)
     args = parser.parse_args()
+    if any(not 0 < x < 100 for x in args.levels) or len(set(args.levels)) != len(args.levels):
+        parser.error("Use distinct levels between 0 and 100 percent")
+    if not 0 <= args.fee_rate < 1:
+        parser.error("Use a decimal fee rate from 0 to less than 1")
     if args.step < 1 or args.quantity < 1 or args.fee < 0 or not math.isfinite(args.fee):
         parser.error("Use positive step and quantity and a finite nonnegative fee")
     paths = sorted({p for item in args.inputs for p in
