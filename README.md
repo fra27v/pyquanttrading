@@ -158,12 +158,22 @@ python benchmark.py data/xnas --policy strict
 python benchmark.py data/xnas --policy bridge-invalid
 ```
 
-- **bridge-invalid** (default) skips one isolated absent minute or one unusable quote between valid minutes. No position opens on a skipped minute.
-- **resume** skips only a single absent minute between valid quotes. An invalid quote still invalidates the trial.
-- **strict** invalidates trials crossing missing minutes, invalid quotes or short sessions.
+- **bridge-invalid** (default) skips one isolated absent minute or one entirely missing exit-side open/high/low between observed minutes. No position opens on a skipped minute.
+- **resume** skips only a single absent minute between valid quotes. Missing required exit data invalidates the trial.
+- **strict** invalidates trials crossing missing minutes, unavailable exit bars or short sessions.
 
 Both tolerant policies assume no barrier was hit in the skipped minute. This is an assumption, since a price could have touched a barrier and returned unseen. The next valid bar follows the usual execution rules. An open at or beyond a barrier settles the trade at that open. Otherwise a single touch settles at the threshold. If both thresholds are touched with the open inside the interval, the result is ambiguous. With neither touch the position stays open.
 
 Longer intraday holes and late session starts still invalidate carried trials. A short session carries to the next observed session at its scheduled opening minute under both tolerant policies. The simulation uses local dates without an exchange calendar or interpolation. Market statistics remain unchanged. Unresolved positions at file end remain pending.
 
 The continuity table counts trials crossing isolated holes (bridged) and short sessions (early_carry). Counts can overlap. The post_gap_exits column replaces unconfirmed and counts resolved TP or SL on the first valid bar after a skipped minute. These outcomes are included in the win rate.
+
+### Quote quality versus trade outcomes
+
+All policies now use only positive, finite, uncrossed bid and ask opens for entry. High, low, close, volume and trade prices never decide whether to enter. The entry minute itself counts towards the exit search.
+
+- Long positions use only bid open/high/low. Shorts use only ask open/high/low. An unusable opposite quote, a crossed spread during a position or a missing close can flag the market bar without stopping a trial. This assumes the required side remains reliable when the other side disagrees.
+- A known opening fill takes priority even with missing extrema. If a valid high/low range stays inside both barriers, a missing open alone does not stop the search. If the range touches a barrier and the open is unknown, the fill cannot be priced. Partial or inconsistent extrema without a decisive open also invalidate the trial. An entirely absent side can be bridged under the default policy.
+- The market tables retain the original two-sided checks. Top-level quality counts describe those checks. Use exit_quality for actual side-specific skipped bars and bridges. The continuity table separates invalid_gap (blocked session or minute transition) from invalid_exit (insufficient exit-side data). Their sum equals invalid. The with_anomaly count includes trials encountering a flagged observed quote. Its subset resolved_with_anomaly reached a priced TP or SL. These counters do not imply that the quote changed the outcome.
+
+For comparisons with older reports, rerun all years under the same benchmark version. Even strict now evaluates exit data separately for each direction.

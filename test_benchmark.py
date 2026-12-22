@@ -105,3 +105,46 @@ class ContinuityTests(unittest.TestCase):
     def test_gap_open_execution(self):
         r=self.trial([0,2],[100,97],"bridge-invalid")
         self.assertEqual((r["SL"],r["mean_net"],r["post_gap_exits"]),(1,-3,1))
+
+
+class SideValidationTests(unittest.TestCase):
+    def run_rows(self, rows):
+        with tempfile.TemporaryDirectory() as folder:
+            p = Path(folder)/"instrument.csv"
+            with p.open("w", newline="") as stream:
+                writer = csv.writer(stream)
+                writer.writerow(["ts","volume"]+[x+"_"+k for x in ("bid","ask") for k in "ohlc"])
+                for i, row in enumerate(rows):
+                    writer.writerow([i*60,""] + row)
+            args = SimpleNamespace(zone="UTC",session="00:00-00:05",step=5,quantity=1,fee=0)
+            report = b.analyze(p,args)
+            b.render(report)
+            return report["simulations"][1],report["simulations"][6]
+
+    def test_crossed_close_does_not_change_entry_or_exit(self):
+        for close in (100, 99, ""):
+            long, short = self.run_rows([[100]*4+[100,100,100,close],
+                                         [100,102,100,101]+[""]*4])
+            self.assertEqual((long["entries"],long["TP"],long["resolved_with_anomaly"]),(1,1,1))
+            self.assertEqual((short["entries"],short["invalid_exit"]),(1,1))
+
+    def test_short_only_needs_ask(self):
+        long, short = self.run_rows([[100]*8, [""]*4+[100,100,98,99]])
+        self.assertEqual((long["invalid"],short["TP"]),(1,1))
+
+    def test_crossed_open_blocks_entry(self):
+        long, short = self.run_rows([[101]*4+[100]*4])
+        self.assertEqual((long["entries"],short["entries"]),(0,0))
+
+    def test_open_fill_precedes_bad_extrema(self):
+        long, short = self.run_rows([[100]*8,[97,"","",""]+[100]*4])
+        self.assertEqual((long["SL"],long["mean_net"],short["pending"]),(1,-3,1))
+
+    def test_no_lookahead_on_incomplete_entry_bar(self):
+        long, short = self.run_rows([[100,"",100,100]+[100]*4])
+        self.assertEqual((long["entries"],long["invalid_exit"],short["pending"]),(1,1,1))
+
+    def test_two_bad_closes_do_not_block_either_side(self):
+        long, short = self.run_rows([[100]*8, [100,100,100,""]*2,
+                                     [100,100,100,""]*2, [102]*8])
+        self.assertEqual((long["TP"],short["SL"]),(1,1))

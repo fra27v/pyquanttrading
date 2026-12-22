@@ -50,6 +50,25 @@ def quote(row):
     return b, a
 
 
+def positive(value):
+    try:
+        x = float(value)
+        return x if 0 < x < math.inf else None
+    except (ValueError, TypeError):
+        return None
+
+
+def exit_bar(row, prefix):
+    """Only O/H/L of the executable side matter. Keep known opening fills."""
+    o, h, l = (positive(row.get(prefix+"_"+k)) for k in "ohl")
+    if o is None and h is None and l is None:
+        return None
+    if h is None or l is None or h < l or (o is not None and not l <= o <= h):
+        # Force inspection. An opening fill can still settle the position.
+        return (o, math.inf, -math.inf, None)
+    return (o, h, l, None)
+
+
 class TouchIndex:
     """Range extrema tree. Invalid minutes force a stop in the search."""
     def __init__(self, bars):
@@ -110,19 +129,23 @@ def session_paths(times, quotes, dates, minutes, start, end, policy):
 
 
 def simulate(times, quotes, entries, side, level, quantity, fee, breaks,
-             bridges=None, early=None):
+             bridges=None, early=None, anomalies=None):
     wins, losses, pnl = [], [], []
     ambiguous = invalid = pending = 0
     post_gap_exits = bridged = carried = 0
+    blocked = affected = resolved_affected = 0
     long = side == "LONG"
     for i, price in entries:
         delta = price * level / 100
         lo, hi = price-delta, price+delta
         j = quotes.first(i, lo, hi)
-        if breaks[i] <= (len(times) if j is None else j):
+        last = len(times)-1 if j is None else j
+        encountered = anomalies is not None and anomalies[min(last+1, breaks[i])] > anomalies[i]
+        affected += int(encountered)
+        if breaks[i] <= last:
+            blocked += 1
             invalid += 1
             continue
-        last = len(times)-1 if j is None else j
         if bridges is not None and bridges[last] > bridges[i]:
             bridged += 1
         if early is not None and early[last] > early[i]:
@@ -135,8 +158,11 @@ def simulate(times, quotes, entries, side, level, quantity, fee, breaks,
             invalid += 1
             continue
         o, h, l, _ = bar
-        if o <= lo or o >= hi:
+        if o is not None and (o <= lo or o >= hi):
             exit_price = o
+        elif o is None or not math.isfinite(h):
+            invalid += 1
+            continue
         elif l <= lo and h >= hi:
             ambiguous += 1
             continue
@@ -144,12 +170,15 @@ def simulate(times, quotes, entries, side, level, quantity, fee, breaks,
             exit_price = hi if h >= hi else lo
         if bridges is not None and j > i and bridges[j] > bridges[j-1]:
             post_gap_exits += 1
+        resolved_affected += int(encountered)
         move = (exit_price-price) * (1 if long else -1)
         (wins if move > 0 else losses).append((times[j]-times[i])/60)
         pnl.append(move*quantity - 2*fee)
     return dict(side=side, target_pct=level, entries=len(entries), TP=len(wins), SL=len(losses),
                 ambiguous=ambiguous, invalid=invalid, pending=pending,
                 bridged=bridged, early_carry=carried, post_gap_exits=post_gap_exits,
+                invalid_gap=blocked, invalid_exit=invalid-blocked,
+                with_anomaly=affected, resolved_with_anomaly=resolved_affected,
                 win_pct=100*len(wins)/len(pnl) if pnl else None,
                 mean_net=stats.fmean(pnl) if pnl else None,
                 TP_minutes=summary(wins), SL_minutes=summary(losses))
@@ -163,6 +192,9 @@ def analyze(path, args):
     groups = defaultdict(lambda: defaultdict(list))
     days = defaultdict(list)
     times, quotes, dates, minutes = [], [], [], []
+    sides = ([], [])
+    openings = {}
+    anomalies = [0]
     previous = None
     excluded = missing_volume = skipped = 0
     with path.open(encoding="utf-8-sig", newline="") as stream:
@@ -177,6 +209,17 @@ def analyze(path, args):
                 continue
             q = quote(row)
             i = len(times)
+            bid = exit_bar(row, "bid")
+            ask = exit_bar(row, "ask")
+            sides[0].append(bid)
+            sides[1].append(ask)
+            anomalies.append(anomalies[-1] + int(q is None))
+            if (m-start) % args.step == 0:
+                bo, ao = bid and bid[0], ask and ask[0]
+                if bo is not None and ao is not None and bo <= ao:
+                    openings[i] = (bo, ao)
+                else:
+                    skipped += 1
             minutes.append(m)
             times.append(ts)
             quotes.append(q)
@@ -191,7 +234,6 @@ def analyze(path, args):
                 raise ValueError(f"Invalid volume at {ts}")
             if not q:
                 excluded += 1
-                skipped += int((m-start) % args.step == 0)
             for label in labels:
                 group = groups[label]
                 group["minutes"].append(1)
@@ -205,8 +247,8 @@ def analyze(path, args):
                     if i and quotes[i-1] and dates[i-1] == dates[i] and ts-times[i-1] == 60:
                         old = sum(x[3] for x in quotes[i-1])/2
                         group["returns"].append(100*math.log(mid/old))
-    if not times or excluded == len(times):
-        raise ValueError("No valid bid/ask bars in selected session")
+    if not times:
+        raise ValueError("No minutes in selected session")
     market = {}
     for key, g in sorted(groups.items()):
         market[key] = dict(minutes=len(g["minutes"]), spread=summary(g["spread"]),
@@ -232,17 +274,24 @@ def analyze(path, args):
         intraday.append(100*(close/opening-1))
     policy = getattr(args, "policy", DEFAULT_POLICY)
     keep, breaks, bridges, early = session_paths(times,quotes,dates,minutes,start,end,policy)
-    sim_times = [times[i] for i in keep]
     results = []
+    side_quality = {}
     for side, index in (("LONG",0), ("SHORT",1)):
-        tree = TouchIndex([quotes[i][index] if quotes[i] else None for i in keep])
-        entries = [(k,quotes[i][1-index][0]) for k,i in enumerate(keep)
-                   if quotes[i] and (minutes[i]-start)%args.step == 0]
+        bars = sides[index]
+        # Only an entirely absent O/H/L can be skipped. Never discard a known open.
+        indices, stops, holes, carries = session_paths(times,bars,dates,minutes,start,end,policy)
+        timeline = [times[i] for i in indices]
+        counts = [0] + [anomalies[i+1] for i in indices]
+        tree = TouchIndex([bars[i] for i in indices])
+        entries = [(k,openings[i][1-index]) for k,i in enumerate(indices) if i in openings]
+        side_quality[side] = dict(skipped_exit_bars=len(times)-len(indices),
+                                  bridged_minutes=holes[-1])
         for level in LEVELS:
-            results.append(simulate(sim_times,tree,entries,side,level,args.quantity,args.fee,breaks,bridges,early))
+            results.append(simulate(timeline,tree,entries,side,level,args.quantity,args.fee,
+                                    stops,holes,carries,counts))
     with path.open("rb") as f:
         digest = hashlib.file_digest(f,"sha256").hexdigest()
-    return dict(file=path.name, sha256=digest, settings=dict(policy=policy, zone=args.zone, session=args.session,
+    return dict(exit_quality=side_quality, file=path.name, sha256=digest, settings=dict(policy=policy, zone=args.zone, session=args.session,
                 step=args.step, quantity=args.quantity, fee=args.fee),
                 quality=dict(bridged_minutes=bridges[-1], masked_quotes=len(times)-len(keep),
                              early_transitions=early[-1], days=len(days), minutes=len(times), invalid_quotes=excluded,
@@ -287,11 +336,14 @@ def render(report):
     outcomes in quote currency after the configured fee per order. Zero fee means gross.
     No slippage or financing. Ambiguous, invalid and pending outcomes are excluded.</p>"""
     sims = report["simulations"]
-    audit = ("bridged","early_carry","post_gap_exits")
+    audit = ("bridged","early_carry","post_gap_exits","invalid_gap","invalid_exit",
+             "with_anomaly","resolved_with_anomaly")
     html += table([{k:v for k,v in s.items() if k not in audit and not isinstance(v,dict)} for s in sims])
     html += """<h2>Continuity checks</h2><p>Bridged and early carry count trials passing
     isolated holes or short sessions. They can overlap. Post-gap exits count resolved TP or SL
     on the first valid bar after an isolated hole. A prior touch may have gone unseen. Missing prices are never interpolated.</p>"""
+    html += table([dict(side=k,**v) for k,v in report["exit_quality"].items()])
+    html += "<p>Invalid gap counts blocked transitions. Invalid exit counts insufficient exit-side data. With anomaly counts trials encountering a flagged quote, including resolved trials.</p>"
     html += table([{k:s[k] for k in ("side","target_pct",*audit)} for s in sims])
     html += "<h2>Elapsed minutes to TP or SL</h2><p>Includes closed hours. Zero means the entry bar.</p>"
     html += table([dict(side=s["side"],target_pct=s["target_pct"],hit=k,**s[k+"_minutes"])
