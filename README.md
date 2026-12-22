@@ -61,7 +61,7 @@ python collector.py download MNQ_202703 --start 2026-12-18 --end 2026-12-18 --ou
 python collector.py verify data/nasdaq
 ```
 
-Inspect the three feed counts and flags in `data/nasdaq/MNQ_202703_M1_2026-12-18_2026-12-18.report.json`. Verification checks the CSV checksum, schema, contract ID, timestamps, order and row counts. Check session coverage separately against the exchange calendar.
+Inspect the three feed counts and flags in `data/nasdaq/MNQ_202703_M1_2026-12-18_2026-12-18.report.json`. Verification checks the CSV checksum, schema, timestamps, order and row counts. Contract details are stored in the report. Check session coverage separately against the exchange calendar.
 
 To collect Micro Gold, change the instrument ID and output directory.
 
@@ -89,9 +89,11 @@ Use a new directory. The JSON object must include `instrument` matching the cata
 
 File names include the catalog ID, timeframe and inclusive requested UTC dates. For example, `MNQ_202703_M1_2026-12-18_2026-12-21.csv` covers the requested interval even if the market closed over the weekend. Check the report for the first and last actual observation and gaps.
 
-Reuse the same download directory for different dates with the same contract and feeds. Each range gets a separate CSV and report. The first request uses `job.json`, later ranges use matching `.job.json` files. Keep the cached blocks. Overlapping ranges reuse them per feed, including blocks from earlier versions. Gateway requests for uncovered intervals include a one-day session buffer. The collector does not automatically repair gaps inside cached blocks.
+Use the same directory for the same instrument and feed selection. To add a month, request just that month. Each new range creates a CSV and a matching report. Earlier CSVs stay unchanged. A repeated range is verified and reused. An overlapping request produces a full file for the requested interval, so avoid concatenating overlapping files without removing duplicate timestamps.
 
-For folders with multiple datasets, verify a specific file. Legacy `m1.csv` files remain readable and are left in place.
+`job.json` describes the latest accepted download request, including retries. It does not describe the entire archive. Each report records its own interval, instrument metadata and quality counts. Keep each CSV together with its report. The collector reads verified CSVs for overlapping intervals and requests only uncovered intervals with a one-day session buffer. It does not repair internal gaps automatically.
+
+For folders with multiple datasets, verify a specific file. Legacy files with repeated contract metadata remain readable and are left in place. Rerunning a completed range also cleans up its temporary blocks.
 
 ```bash
 python collector.py verify data/nasdaq/MNQ_202703_M1_2026-12-18_2026-12-21.csv
@@ -103,16 +105,16 @@ python collector.py verify data/nasdaq/MNQ_202703_M1_2026-12-18_2026-12-21.csv
 | `ts`, `time_utc` | Minute start as Unix seconds and ISO 8601 UTC |
 | `trade_o` … `trade_c`, `volume` | Trade OHLC and reported volume |
 | `bid_o` … `bid_c`, `ask_o` … `ask_c` | Separate quote bars without order book depth |
-| `flags` | Missing feeds or volume, inconsistent OHLC, crossed opening or closing quotes |
+| `flags` in the report | Missing feeds or volume, inconsistent OHLC, crossed opening or closing quotes |
 | `*.report.json` | Range, counts, gaps and CSV SHA-256 checksum |
-| `job.json`, `blocks/` | Download parameters and cached responses for resuming |
+| `job.json`, `blocks/` | Latest request and temporary responses for resuming |
 
 Missing values stay blank. Zero volume is distinct from missing volume. Minutes with no observations are omitted. The report lists internal gaps and the time before and after the observed range. Bid and ask extremes can occur at different times.
 
 ## Troubleshooting and resuming
 
 - If the connection fails, check the session and socket port. Use `--client 72` if client ID 71 is busy. For data errors check the IBKR message, permissions, contract and dates.
-- The collector caches each successful feed per window. An empty requested feed stops the job, including over holidays. A missing period-specific `.report.json` means the job is incomplete. Rerun the same command to resume. Older downloads can reuse their existing `blocchi/` cache.
+- The collector temporarily caches each successful feed per window. After CSV verification it removes covered blocks and the empty cache directory. Blocks outside the request remain available for interrupted jobs. An empty requested feed stops the job, including over holidays. A missing period-specific `.report.json` means the job is incomplete. Rerun the same command to resume. Older downloads can reuse their existing `blocchi/` cache.
 - Completed folders are verified and reused. Choose a new folder to refresh cached data or change the contract or feeds. Never run two jobs in the same folder.
 - Keep market data and personal settings out of version control. Git ignores `data/`, `.venv/` and `instruments.local.csv`.
 

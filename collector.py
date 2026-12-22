@@ -18,9 +18,10 @@ CATALOG=Path(__file__).with_name("instruments.csv")
 UTC=timezone.utc
 DAY=timedelta(days=1)
 FEEDS=("TRADES","BID","ASK")
-FIELDS=["root","month","exchange","sec_type","currency","conid","ts","time_utc",
+LEGACY_FIELDS=["root","month","exchange","sec_type","currency","conid","ts","time_utc",
         "trade_o","trade_h","trade_l","trade_c","volume","bid_o","bid_h","bid_l","bid_c",
         "ask_o","ask_h","ask_l","ask_c","flags"]
+FIELDS = LEGACY_FIELDS[6:-1]
 
 
 @dataclass(frozen=True)
@@ -172,10 +173,10 @@ def export(out,i,first,final,source,kinds,blocks):
                 for flag in r["flags"].split("|"):
                     if flag:
                         flags[flag]=flags.get(flag,0)+1
-                writer.writerow(r)
+                writer.writerow({key: r[key] for key in FIELDS})
     if not n:
         raise ValueError("No bars in range. Check calendar, contract and permissions")
-    report=dict(schema=1,instrument=asdict(i),source=source,requested=list(kinds),
+    report=dict(schema=2,instrument=asdict(i),source=source,requested=list(kinds),
                 from_utc=iso(lo),until_exclusive_utc=iso(hi),first=iso(start),last=iso(prev),
                 rows=n,full_rows=full,counts=totals,flags=flags,
                 leading_minutes=(start-lo)//60,trailing_minutes=(hi-prev)//60-1,
@@ -185,6 +186,17 @@ def export(out,i,first,final,source,kinds,blocks):
     report["csv"] = target.name
     write_json(target.with_suffix(".report.json"),report)
     return report
+
+
+def unpack(row, streams):
+    ts = int(row["ts"])
+    for kind, prefix in zip(FEEDS, ("trade", "bid", "ask")):
+        values = [row[prefix + "_" + suffix] for suffix in "ohlc"]
+        if not any(values):
+            continue
+        if kind == "TRADES":
+            values.append(row["volume"] or None)
+        insert(streams[kind], ts, values, ts, ts + 60, kind)
 
 
 def check(path):
@@ -209,16 +221,23 @@ def check(path):
     prev=None
     with csvpath.open(encoding="utf-8",newline="") as f:
         reader=csv.DictReader(f)
-        if reader.fieldnames!=FIELDS:
+        legacy = report["schema"] == 1
+        if report["schema"] not in (1, 2) or reader.fieldnames != (LEGACY_FIELDS if legacy else FIELDS):
             raise ValueError("Invalid CSV schema")
         for row in reader:
             ts=int(row["ts"])
             if (ts%60 or (prev is not None and ts<=prev) or iso(ts)!=row["time_utc"]
-                or int(row["conid"])!=report["instrument"]["conid"]):
+                or (legacy and int(row["conid"])!=report["instrument"]["conid"])):
                 raise ValueError(f"Inconsistent contract or timestamp {ts}")
             n+=1
             prev=ts
-            full+=int(not row["flags"])
+            if legacy:
+                full += int(not row["flags"])
+            else:
+                full += int(all(row[k] for k in FIELDS)
+                            and all(float(row[p+"_l"]) <= float(row[p+"_"+v]) <= float(row[p+"_h"])
+                                    for p in ("trade","bid","ask") for v in ("o","c"))
+                            and all(float(row["bid_"+v]) <= float(row["ask_"+v]) for v in ("o","c")))
     if n!=report["rows"] or full!=report["full_rows"]:
         raise ValueError("Row count mismatch")
     return report
@@ -343,23 +362,77 @@ def tws_factory():
     return Historical()
 
 
-def cached_ranges(cache, kind, start, end):
-    """Cover [start, end) with cached slices and uncovered intervals per feed."""
+def ranges(items, start, end):
+    """Yield disjoint slices and uncovered intervals in chronological order."""
     cursor = start
-    for fp in sorted(cache.glob(f"*_{kind}.json")):
-        left, right, _ = fp.stem.split("_")
-        a, b = date.fromisoformat(left), date.fromisoformat(right)
+    for a, b, fp in sorted(items):
         if b <= cursor or a >= end:
             continue
         if cursor < a:
             yield cursor, a, None
-        previous = cursor
+        yield max(a, cursor), min(b, end), fp
         cursor = min(b, end)
-        yield max(a, previous), cursor, fp
         if cursor == end:
             return
     if cursor < end:
         yield cursor, end, None
+
+
+def cached_ranges(cache, kind, start, end):
+    items = []
+    for fp in cache.glob(f"*_{kind}.json"):
+        left, right, _ = fp.stem.split("_")
+        items.append((date.fromisoformat(left), date.fromisoformat(right), fp))
+    yield from ranges(items, start, end)
+
+
+def completed_ranges(path, instrument, kinds, first, end):
+    items = []
+    for fp in [path/"report.json", *path.glob("*_M1_*.report.json")]:
+        if not fp.exists():
+            continue
+        report = json.loads(fp.read_text(encoding="utf-8"))
+        if (report["source"] != "IBKR TWS API" or report["instrument"] != asdict(instrument)
+                or report["requested"] != list(kinds)):
+            continue
+        a = date.fromisoformat(report["from_utc"][:10])
+        b = date.fromisoformat(report["until_exclusive_utc"][:10])
+        name = "m1.csv" if fp.name == "report.json" else fp.name.removesuffix(".report.json") + ".csv"
+        items.append((a, b, path/name))
+    yield from ranges(items, first, end)
+
+
+def read_slice(fp, start, end):
+    check(fp)
+    lo, hi = epoch(start), epoch(end)
+    streams = {kind: {} for kind in FEEDS}
+    with fp.open(encoding="utf-8", newline="") as stream:
+        for row in csv.DictReader(stream):
+            ts = int(row["ts"])
+            if ts >= hi:
+                break
+            if ts >= lo:
+                unpack(row, streams)
+                if any(len(v)>=10000 for v in streams.values()):
+                    yield streams
+                    streams = {kind: {} for kind in FEEDS}
+    yield streams
+
+
+def clean_blocks(cache, kinds, first, end):
+    if not cache.is_dir() or cache.is_symlink():
+        return
+    for kind in kinds:
+        for fp in cache.glob(f"*_{kind}.json"):
+            try:
+                left, right, _ = fp.stem.split("_")
+                a, b = date.fromisoformat(left), date.fromisoformat(right)
+            except ValueError:
+                continue
+            if first <= a < b <= end and fp.name == f"{a}_{b}_{kind}.json" and fp.is_file():
+                fp.unlink()
+    if not any(cache.iterdir()):
+        cache.rmdir()
 
 
 def download(path,i,first,final,kinds,acquire):
@@ -372,18 +445,18 @@ def download(path,i,first,final,kinds,acquire):
         original = json.loads(job.read_text(encoding="utf-8"))
         if dict(original, start=str(first), end=str(final)) != spec:
             raise ValueError("Choose a separate folder for a different contract or feed selection")
-        if original != spec:
-            write_json(target.with_suffix(".job.json"), spec)
     elif any(path.iterdir()):
         raise ValueError("Choose a new output directory")
-    else:
-        write_json(job,spec)
-    if target.with_suffix(".report.json").exists():
-        return check(target)
+    write_json(job,spec)
     cache=path/("blocchi" if (path/"blocchi").exists() else "blocks")
-    cache.mkdir(exist_ok=True)
+    if target.with_suffix(".report.json").exists():
+        report = check(target)
+        if report["instrument"] != asdict(i) or report["requested"] != list(kinds):
+            raise ValueError("Existing report does not match request")
+        clean_blocks(cache,kinds,first,final+DAY)
+        return report
 
-    def blocks():
+    def missing(first, final):
         for a,b in windows(first,final):
             streams={}
             for kind in kinds:
@@ -395,6 +468,7 @@ def download(path,i,first,final,kinds,acquire):
                         if not stream:
                             raise RuntimeError(f"No {kind} bars for {start} - {end} exclusive. Check calendar and permissions")
                         fp=cache/f"{start}_{end}_{kind}.json"
+                        cache.mkdir(exist_ok=True)
                         write_json(fp,sorted(stream.items()))
                     records=json.loads(fp.read_text(encoding="utf-8"))
                     if not records:
@@ -403,7 +477,18 @@ def download(path,i,first,final,kinds,acquire):
                         insert(rows,ts,v,epoch(start),epoch(end),kind)
                 streams[kind]=rows
             yield streams
-    return export(path,i,first,final,"IBKR TWS API",kinds,blocks())
+
+    def blocks():
+        for start, end, fp in completed_ranges(path,i,kinds,first,final+DAY):
+            if fp is None:
+                yield from missing(start,end-DAY)
+            else:
+                yield from read_slice(fp,start,end)
+
+    report = export(path,i,first,final,"IBKR TWS API",kinds,blocks())
+    check(target)
+    clean_blocks(cache,kinds,first,final+DAY)
+    return report
 
 
 def run_tws(args,i,feeds):

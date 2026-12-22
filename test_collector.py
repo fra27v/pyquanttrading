@@ -97,13 +97,35 @@ class Tests(unittest.TestCase):
                 return c.download(out,A,DAY+first*c.DAY,DAY+last*c.DAY,["TRADES"],fetch)
             initial = run(0,3)
             self.assertEqual(initial["csv"], "MNQ_202703_M1_2026-12-18_2026-12-21.csv")
+            original = (out/initial["csv"]).read_bytes()
+            self.assertEqual(original.splitlines()[0].decode(),
+                             "ts,time_utc,trade_o,trade_h,trade_l,trade_c,volume,bid_o,bid_h,bid_l,bid_c,ask_o,ask_h,ask_l,ask_c")
+            self.assertFalse((out/"blocks").exists())
             self.assertEqual(run(1,2)["rows"], 2)
             self.assertEqual(run(2,5)["rows"], 4)
             self.assertEqual(run(2,5)["rows"], 4)
             self.assertEqual(calls, [(DAY,DAY+4*c.DAY),(DAY+4*c.DAY,DAY+6*c.DAY)])
             self.assertEqual(c.check(out/initial["csv"]), initial)
+            self.assertEqual((out/initial["csv"]).read_bytes(), original)
+            job = c.json.loads((out/"job.json").read_text())
+            self.assertEqual((job["start"],job["end"]), ("2026-12-20","2026-12-23"))
+            self.assertFalse(list(out.glob("*.job.json")))
+            self.assertFalse((out/"blocks").exists())
             with self.assertRaisesRegex(ValueError, "specific CSV"):
                 c.check(out)
+
+    def test_append_and_reuse_all_feeds(self):
+        with tempfile.TemporaryDirectory() as folder:
+            out = Path(folder)
+            def fetch(a,b,kind):
+                return {c.epoch(a): dict(TRADES=T,BID=BID,ASK=ASK)[kind]}
+            for day in (DAY, DAY+c.DAY):
+                c.download(out,A,day,day,c.FEEDS,fetch)
+            result=c.download(out,A,DAY,DAY+c.DAY,c.FEEDS,self.fail)
+            self.assertEqual(result["full_rows"],2)
+            self.assertEqual(result["counts"],dict.fromkeys(c.FEEDS,2))
+            self.assertEqual(len(list(out.glob("*.csv"))),3)
+            self.assertFalse((out/"blocks").exists())
 
     def test_resume(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -117,9 +139,11 @@ class Tests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 c.download(path,A,DAY,DAY,c.FEEDS,acquire)
             self.assertFalse(list(path.glob("*.report.json")))
+            self.assertEqual(len(list((path/"blocks").glob("*.json"))), 2)
             r=c.download(path,A,DAY,DAY,c.FEEDS,acquire)
             self.assertEqual(calls,["TRADES","BID","ASK","ASK"])
             self.assertEqual(r["full_rows"],1)
+            self.assertFalse((path/"blocks").exists())
             with self.assertRaises(ValueError):
                 c.download(path,B,DAY,DAY,c.FEEDS,acquire)
 
