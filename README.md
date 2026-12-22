@@ -146,6 +146,22 @@ Open the HTML file in the adjacent `benchmarks/` folder or the directory selecte
 
 - Every five minutes from session start, simulate an independent long at ask open and short at bid open. Change the interval with `--step`. Targets and stops are equally distant from the entry at 0.5%, 1%, 2%, 3% and 5%. Long exits use bid, short exits use ask. Spread is already reflected in these prices.
 - Search from the entry minute onward, carrying across sessions. Orders are assumed inactive outside the selected window. An opening quote beyond a threshold fills at that opening quote. Otherwise assume a fill at the first touched threshold. When both levels are touched inside one bar and the open settles neither, the result is ambiguous.
-- Invalid quotes or missing minutes in the expected path invalidate the trial. A shortened session can therefore invalidate a carried position. Pending means neither threshold was reached by the end of the file. Inspect these counts before comparing win rates. Time to TP and SL uses elapsed wall-clock minutes including nights, with zero for an entry-bar hit.
+- Continuity follows the selected policy below. Pending means neither threshold was reached by the end of the file. Inspect these counts before comparing win rates. Time to TP and SL uses elapsed wall-clock minutes including nights, with zero for an entry-bar hit.
 - Win percentage is 100 × TP / (TP + SL). It measures first touches before fees. Mean net is average signed price movement times quantity less two flat per-order fees on resolved trials. Defaults are one unit and zero fees. The example with 30 units and a fee of 3 assumes 6 in total costs per round trip. Set the fee in quote currency. This is a scenario, not an automatic broker tariff. For futures convert quantity to total currency exposure per price point.
 - Trials overlap and are statistically dependent. These results do not represent portfolio returns. There is no order book depth, slippage, short availability, financing or capital constraint model. Empty statistics display a dash in HTML and null in JSON.
+
+### Missing minutes and short sessions
+
+```powershell
+python benchmark.py data/xnas --policy resume
+python benchmark.py data/xnas --policy strict
+python benchmark.py data/xnas --policy bridge-invalid
+```
+
+- **resume** (default) carries an existing position across one absent intraday minute only when the preceding and following quotes are valid and the entire following exit-side bar stays strictly inside the thresholds. If that first bar touches either barrier the outcome is invalid (unconfirmed). Longer holes remain invalid. A short session carries to the next observed session at its scheduled opening minute, using the actual opening exit quote even beyond a barrier. A late start still invalidates carried trials.
+- **strict** reproduces the original invalidation rules for gaps, early closes and invalid quotes.
+- **bridge-invalid** also treats an isolated unusable quote between two consecutive valid neighbors as a missing minute under the same confirmation rule. Use this as a sensitivity check. It can hide a real touch. No mode opens a position on a missing or invalid quote.
+
+The simulation uses no interpolation. It cannot prove the price stayed inside the thresholds during a hole or distinguish an early close from a truncated feed. It uses local date changes without an exchange calendar. Market statistics remain unchanged. The last session of a file has no next opening. Unresolved positions remain pending and never transfer between files.
+
+In the continuity table, bridged and early_carry count trials crossing the respective events before a hit or file end, excluding trials stopped by a blocking gap or unconfirmed touch. Counts can overlap and include pending outcomes. Unconfirmed is included in invalid. The quality section counts candidate minutes and short-session transitions independently of trades.

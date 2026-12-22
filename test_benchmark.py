@@ -56,3 +56,36 @@ class BenchmarkTests(unittest.TestCase):
                      [(0,100)],"LONG",1,1,0,[1,3])
         self.assertEqual(r["invalid"],1)
         self.assertIsNone(r["win_pct"])
+
+
+class ContinuityTests(unittest.TestCase):
+    def trial(self, stamps, prices, policy="resume", side="LONG"):
+        times = [m*60 for m in stamps]
+        dates = [m//1440 for m in stamps]
+        minutes = [m%1440 for m in stamps]
+        bars = [None if x is None else (x,)*4 for x in prices]
+        keep, breaks, bridges, early = b.session_paths(times,bars,dates,minutes,0,10,policy)
+        return b.simulate([times[i] for i in keep], b.TouchIndex([bars[i] for i in keep]),
+                          [(0,100)],side,1,1,0,breaks,bridges,early)
+
+    def test_isolated_hole(self):
+        r=self.trial([0,2,3],[100,100,102])
+        self.assertEqual((r["TP"],r["bridged"],r["TP_minutes"]["mean"]),(1,1,3))
+        self.assertEqual(self.trial([0,2],[100,100])["pending"],1)
+        self.assertEqual(self.trial([0,2],[100,100],"strict")["invalid"],1)
+        self.assertEqual(self.trial([0,2],[100,99])["unconfirmed"],1)
+        self.assertEqual(self.trial([0,3],[100,100])["invalid"],1)
+
+    def test_short_session(self):
+        r=self.trial([0,1440],[100,97])
+        self.assertEqual((r["SL"],r["early_carry"],r["mean_net"]),(1,1,-3))
+        self.assertEqual(self.trial([0,1440],[100,97],side="SHORT")["TP"],1)
+        self.assertEqual(self.trial([0,1441],[100,97])["invalid"],1)
+        self.assertEqual(self.trial([0,1440],[100,97],"strict")["invalid"],1)
+
+    def test_bad_quotes_are_opt_in(self):
+        self.assertEqual(self.trial([0,1,2],[100,None,100])["invalid"],1)
+        r=self.trial([0,1,2,3],[100,None,100,98],"bridge-invalid")
+        self.assertEqual((r["bridged"],r["SL"]),(1,1))
+        self.assertEqual(self.trial([0,1,2],[100,None,98],"bridge-invalid")["invalid"],1)
+        self.assertEqual(self.trial([0,1,2,3],[100,None,None,100],"bridge-invalid")["invalid"],1)

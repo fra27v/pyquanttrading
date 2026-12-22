@@ -78,9 +78,41 @@ class TouchIndex:
                 return None
 
 
-def simulate(times, quotes, entries, side, level, quantity, fee, breaks):
+def session_paths(times, quotes, dates, minutes, start, end, policy):
+    """Classify transitions into each observed minute without filling prices."""
+    n = len(times)
+    keep = list(range(n))
+    if policy == "bridge-invalid":
+        keep = [i for i in keep if not (
+            0 < i < n-1 and quotes[i] is None and quotes[i-1] and quotes[i+1]
+            and dates[i-1] == dates[i+1]
+            and times[i+1]-times[i] == 60 == times[i]-times[i-1])]
+    breaks = [len(keep)+1]*len(keep)
+    bridges, early = [0], [0]
+    for k in range(1,len(keep)):
+        a, b = keep[k-1], keep[k]
+        overnight = dates[a] != dates[b]
+        short_day = overnight and minutes[a] < end-1
+        bridge = (not overnight and policy != "strict" and times[b]-times[a] == 120
+                  and quotes[a] is not None and quotes[b] is not None)
+        bridges.append(bridges[-1]+int(bridge))
+        early.append(early[-1]+int(short_day))
+        if overnight:
+            blocked = minutes[b] != start or (short_day and policy == "strict")
+        else:
+            blocked = times[b]-times[a] != 60 and not bridge
+        if blocked:
+            breaks[k-1] = k
+    for k in range(len(keep)-2,-1,-1):
+        breaks[k] = min(breaks[k], breaks[k+1])
+    return keep, breaks, bridges, early
+
+
+def simulate(times, quotes, entries, side, level, quantity, fee, breaks,
+             bridges=None, early=None):
     wins, losses, pnl = [], [], []
     ambiguous = invalid = pending = 0
+    uncertain = bridged = carried = 0
     long = side == "LONG"
     for i, price in entries:
         delta = price * level / 100
@@ -89,6 +121,17 @@ def simulate(times, quotes, entries, side, level, quantity, fee, breaks):
         if breaks[i] <= (len(times) if j is None else j):
             invalid += 1
             continue
+        last = len(times)-1 if j is None else j
+        # A first touch on the confirmation bar cannot validate a missing minute.
+        if (bridges is not None and j is not None and j > i
+                and bridges[j] > bridges[j-1]):
+            uncertain += 1
+            invalid += 1
+            continue
+        if bridges is not None and bridges[last] > bridges[i]:
+            bridged += 1
+        if early is not None and early[last] > early[i]:
+            carried += 1
         if j is None:
             pending += 1
             continue
@@ -109,6 +152,7 @@ def simulate(times, quotes, entries, side, level, quantity, fee, breaks):
         pnl.append(move*quantity - 2*fee)
     return dict(side=side, target_pct=level, entries=len(entries), TP=len(wins), SL=len(losses),
                 ambiguous=ambiguous, invalid=invalid, pending=pending,
+                bridged=bridged, early_carry=carried, unconfirmed=uncertain,
                 win_pct=100*len(wins)/len(pnl) if pnl else None,
                 mean_net=stats.fmean(pnl) if pnl else None,
                 TP_minutes=summary(wins), SL_minutes=summary(losses))
@@ -189,25 +233,22 @@ def analyze(path, args):
             daily.append(100*math.log(close/last))
         last = close
         intraday.append(100*(close/opening-1))
-    breaks = [len(times)+1]*len(times)
-    for i in range(len(times)-2,-1,-1):
-        if dates[i] == dates[i+1]:
-            gap = times[i+1]-times[i] > 60
-        else:
-            gap = minutes[i] != end-1 or minutes[i+1] != start
-        breaks[i] = i+1 if gap else breaks[i+1]
+    policy = getattr(args, "policy", "resume")
+    keep, breaks, bridges, early = session_paths(times,quotes,dates,minutes,start,end,policy)
+    sim_times = [times[i] for i in keep]
     results = []
     for side, index in (("LONG",0), ("SHORT",1)):
-        tree = TouchIndex([q[index] if q else None for q in quotes])
-        entries = [(i,q[1-index][0]) for i,q in enumerate(quotes)
-                   if q and (minutes[i]-start)%args.step == 0]
+        tree = TouchIndex([quotes[i][index] if quotes[i] else None for i in keep])
+        entries = [(k,quotes[i][1-index][0]) for k,i in enumerate(keep)
+                   if quotes[i] and (minutes[i]-start)%args.step == 0]
         for level in LEVELS:
-            results.append(simulate(times,tree,entries,side,level,args.quantity,args.fee,breaks))
+            results.append(simulate(sim_times,tree,entries,side,level,args.quantity,args.fee,breaks,bridges,early))
     with path.open("rb") as f:
         digest = hashlib.file_digest(f,"sha256").hexdigest()
-    return dict(file=path.name, sha256=digest, settings=dict(zone=args.zone, session=args.session,
+    return dict(file=path.name, sha256=digest, settings=dict(policy=policy, zone=args.zone, session=args.session,
                 step=args.step, quantity=args.quantity, fee=args.fee),
-                quality=dict(days=len(days), minutes=len(times), invalid_quotes=excluded,
+                quality=dict(bridged_minutes=bridges[-1], masked_quotes=len(times)-len(keep),
+                             early_transitions=early[-1], days=len(days), minutes=len(times), invalid_quotes=excluded,
                              missing_volume=missing_volume, incomplete_days=incomplete,
                              missing_minutes=len(days)*(end-start)-len(times), skipped_entries_per_side=skipped),
                 market=market, daily=dict(close_log_return_pct=summary(daily),
@@ -249,7 +290,12 @@ def render(report):
     outcomes in quote currency after the configured fee per order. Zero fee means gross.
     No slippage or financing. Ambiguous, invalid and pending outcomes are excluded.</p>"""
     sims = report["simulations"]
-    html += table([{k:v for k,v in s.items() if not isinstance(v,dict)} for s in sims])
+    audit = ("bridged","early_carry","unconfirmed")
+    html += table([{k:v for k,v in s.items() if k not in audit and not isinstance(v,dict)} for s in sims])
+    html += """<h2>Continuity checks</h2><p>Bridged and early carry count trials passing
+    isolated holes or short sessions. They can overlap. Unconfirmed is the subset of invalid
+    trials touching a barrier on the first bar after a hole. Missing prices are never interpolated.</p>"""
+    html += table([{k:s[k] for k in ("side","target_pct",*audit)} for s in sims])
     html += "<h2>Elapsed minutes to TP or SL</h2><p>Includes closed hours. Zero means the entry bar.</p>"
     html += table([dict(side=s["side"],target_pct=s["target_pct"],hit=k,**s[k+"_minutes"])
                    for s in sims for k in ("TP","SL")])
@@ -272,6 +318,8 @@ def render(report):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("inputs", nargs="+", type=Path)
+    parser.add_argument("--policy", choices=("resume", "strict", "bridge-invalid"),
+                        default="resume", help="Session and isolated missing-minute handling")
     parser.add_argument("--zone", default="Europe/Rome")
     parser.add_argument("--session", default="09:00-17:30")
     parser.add_argument("--step", type=int, default=5)
