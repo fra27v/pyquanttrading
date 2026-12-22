@@ -81,9 +81,28 @@ class Tests(unittest.TestCase):
             r=c.export(out,A,DAY,DAY,"test",["TRADES"],[d])
             self.assertEqual((r["rows"],r["full_rows"],r["internal_gap_minutes"]),(2,0,1))
             self.assertEqual(c.check(out)["rows"],2)
-            csvpath=out/"m1.csv"
+            csvpath=out/r["csv"]
             csvpath.write_bytes(csvpath.read_bytes()+b" ")
             with self.assertRaises(ValueError):
+                c.check(out)
+
+    def test_period_reuse(self):
+        with tempfile.TemporaryDirectory() as folder:
+            out = Path(folder)
+            calls = []
+            def fetch(a,b,kind):
+                calls.append((a,b))
+                return {c.epoch(a + n*c.DAY): T for n in range((b-a).days)}
+            def run(first,last):
+                return c.download(out,A,DAY+first*c.DAY,DAY+last*c.DAY,["TRADES"],fetch)
+            initial = run(0,3)
+            self.assertEqual(initial["csv"], "MNQ_202703_M1_2026-12-18_2026-12-21.csv")
+            self.assertEqual(run(1,2)["rows"], 2)
+            self.assertEqual(run(2,5)["rows"], 4)
+            self.assertEqual(run(2,5)["rows"], 4)
+            self.assertEqual(calls, [(DAY,DAY+4*c.DAY),(DAY+4*c.DAY,DAY+6*c.DAY)])
+            self.assertEqual(c.check(out/initial["csv"]), initial)
+            with self.assertRaisesRegex(ValueError, "specific CSV"):
                 c.check(out)
 
     def test_resume(self):
@@ -97,7 +116,7 @@ class Tests(unittest.TestCase):
                 return {LO:dict(TRADES=T,BID=BID,ASK=ASK)[feed]}
             with self.assertRaises(RuntimeError):
                 c.download(path,A,DAY,DAY,c.FEEDS,acquire)
-            self.assertFalse((path/"report.json").exists())
+            self.assertFalse(list(path.glob("*.report.json")))
             r=c.download(path,A,DAY,DAY,c.FEEDS,acquire)
             self.assertEqual(calls,["TRADES","BID","ASK","ASK"])
             self.assertEqual(r["full_rows"],1)

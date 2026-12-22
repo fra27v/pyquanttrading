@@ -61,7 +61,7 @@ python collector.py download MNQ_202703 --start 2026-12-18 --end 2026-12-18 --ou
 python collector.py verify data/nasdaq
 ```
 
-Inspect the three feed counts and flags in `data/nasdaq/report.json`. Verification checks the CSV checksum, schema, contract ID, timestamps, order and row counts. Check session coverage separately against the exchange calendar.
+Inspect the three feed counts and flags in `data/nasdaq/MNQ_202703_M1_2026-12-18_2026-12-18.report.json`. Verification checks the CSV checksum, schema, contract ID, timestamps, order and row counts. Check session coverage separately against the exchange calendar.
 
 To collect Micro Gold, change the instrument ID and output directory.
 
@@ -87,14 +87,24 @@ Use a new directory. The JSON object must include `instrument` matching the cata
 
 ## Output
 
+File names include the catalog ID, timeframe and inclusive requested UTC dates. For example, `MNQ_202703_M1_2026-12-18_2026-12-21.csv` covers the requested interval even if the market closed over the weekend. Check the report for the first and last actual observation and gaps.
+
+Reuse the same download directory for different dates with the same contract and feeds. Each range gets a separate CSV and report. The first request uses `job.json`, later ranges use matching `.job.json` files. Keep the cached blocks. Overlapping ranges reuse them per feed, including blocks from earlier versions. Gateway requests for uncovered intervals include a one-day session buffer. The collector does not automatically repair gaps inside cached blocks.
+
+For folders with multiple datasets, verify a specific file. Legacy `m1.csv` files remain readable and are left in place.
+
+```bash
+python collector.py verify data/nasdaq/MNQ_202703_M1_2026-12-18_2026-12-21.csv
+```
+
 | File or column | Contents |
 |---|---|
-| `m1.csv` | One row per observed minute in ascending order |
+| `<id>_M1_<start>_<end>.csv` | One row per observed minute in ascending order |
 | `ts`, `time_utc` | Minute start as Unix seconds and ISO 8601 UTC |
 | `trade_o` … `trade_c`, `volume` | Trade OHLC and reported volume |
 | `bid_o` … `bid_c`, `ask_o` … `ask_c` | Separate quote bars without order book depth |
 | `flags` | Missing feeds or volume, inconsistent OHLC, crossed opening or closing quotes |
-| `report.json` | Range, counts, gaps and CSV SHA-256 checksum |
+| `*.report.json` | Range, counts, gaps and CSV SHA-256 checksum |
 | `job.json`, `blocks/` | Download parameters and cached responses for resuming |
 
 Missing values stay blank. Zero volume is distinct from missing volume. Minutes with no observations are omitted. The report lists internal gaps and the time before and after the observed range. Bid and ask extremes can occur at different times.
@@ -102,8 +112,8 @@ Missing values stay blank. Zero volume is distinct from missing volume. Minutes 
 ## Troubleshooting and resuming
 
 - If the connection fails, check the session and socket port. Use `--client 72` if client ID 71 is busy. For data errors check the IBKR message, permissions, contract and dates.
-- The collector caches each successful feed per window. An empty requested feed stops the job, including over holidays. A missing `report.json` means the job is incomplete. Rerun the same command to resume. Older downloads can reuse their existing `blocchi/` cache.
-- Completed folders are verified and reused. Choose a new folder to refresh data or change the request. Never run two jobs in the same folder.
+- The collector caches each successful feed per window. An empty requested feed stops the job, including over holidays. A missing period-specific `.report.json` means the job is incomplete. Rerun the same command to resume. Older downloads can reuse their existing `blocchi/` cache.
+- Completed folders are verified and reused. Choose a new folder to refresh cached data or change the contract or feeds. Never run two jobs in the same folder.
 - Keep market data and personal settings out of version control. Git ignores `data/`, `.venv/` and `instruments.local.csv`.
 
 See the IBKR documentation on [historical bars](https://www.interactivebrokers.com/docs/tws-api/doc/md/historical-bars), [data limitations](https://www.interactivebrokers.com/docs/tws-api/doc/md/market-data-limitations) and [expired futures](https://www.interactivebrokers.com/docs/tws-api/contracts/futures).

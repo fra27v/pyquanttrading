@@ -18,3 +18,7 @@ data/
 **/blocks/
 instruments.local.csv
 config.local.toml
+
+*_M1_*.csv
+*_M1_*.report.json
+*_M1_*.job.json

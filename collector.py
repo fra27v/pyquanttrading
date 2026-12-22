@@ -136,9 +136,16 @@ def digest(p):
         return hashlib.file_digest(f,"sha256").hexdigest()
 
 
+def csv_file(folder, instrument, first, final):
+    name = f"{instrument.id}_M1_{first}_{final}.csv"
+    if "/" in name or "\\" in name or ":" in name:
+        raise ValueError("Invalid instrument ID for filename")
+    return folder / name
+
+
 def export(out,i,first,final,source,kinds,blocks):
-    tmp=out/"m1.csv.part"
-    target=out/"m1.csv"
+    target=csv_file(out, i, first, final)
+    tmp=target.with_suffix(".csv.part")
     prev=None
     totals={k:0 for k in FEEDS}
     n=full=0
@@ -175,13 +182,27 @@ def export(out,i,first,final,source,kinds,blocks):
                 internal_gap_minutes=sum(g[2] for g in gaps),gaps_start_end_exclusive_minutes=gaps,
                 sha256=digest(tmp))
     tmp.replace(target)
-    write_json(out/"report.json",report)
+    report["csv"] = target.name
+    write_json(target.with_suffix(".report.json"),report)
     return report
 
 
 def check(path):
-    report=json.loads((path/"report.json").read_text(encoding="utf-8"))
-    csvpath=path/"m1.csv"
+    if path.is_dir():
+        candidates = list(path.glob("*_M1_*.report.json"))
+        if (path/"report.json").exists():
+            candidates.append(path/"report.json")
+        if len(candidates) != 1:
+            raise ValueError("Expected one completed dataset. Pass a specific CSV to verify.")
+        report_path = candidates[0]
+        csvpath = path/("m1.csv" if report_path.name == "report.json" else
+                        report_path.name.removesuffix(".report.json") + ".csv")
+    else:
+        csvpath = path
+        report_path = path.with_suffix(".report.json") if path.name != "m1.csv" else path.with_name("report.json")
+    report=json.loads(report_path.read_text(encoding="utf-8"))
+    if report.get("csv", "m1.csv") != csvpath.name:
+        raise ValueError("CSV name differs from report")
     if digest(csvpath)!=report["sha256"]:
         raise ValueError("CSV checksum differs from report")
     n=full=0
@@ -322,20 +343,43 @@ def tws_factory():
     return Historical()
 
 
+def cached_ranges(cache, kind, start, end):
+    """Cover [start, end) with cached slices and uncovered intervals per feed."""
+    cursor = start
+    for fp in sorted(cache.glob(f"*_{kind}.json")):
+        left, right, _ = fp.stem.split("_")
+        a, b = date.fromisoformat(left), date.fromisoformat(right)
+        if b <= cursor or a >= end:
+            continue
+        if cursor < a:
+            yield cursor, a, None
+        previous = cursor
+        cursor = min(b, end)
+        yield max(a, previous), cursor, fp
+        if cursor == end:
+            return
+    if cursor < end:
+        yield cursor, end, None
+
+
 def download(path,i,first,final,kinds,acquire):
     path.mkdir(parents=True,exist_ok=True)
     spec=dict(instrument=asdict(i),start=str(first),end=str(final),feeds=list(kinds),
               source="TWS",bar="1 min",useRTH=0,version=1)
+    target = csv_file(path, i, first, final)
     job=path/"job.json"
     if job.exists():
-        if json.loads(job.read_text(encoding="utf-8"))!=spec:
-            raise ValueError("Request mismatch. Choose a new output directory")
+        original = json.loads(job.read_text(encoding="utf-8"))
+        if dict(original, start=str(first), end=str(final)) != spec:
+            raise ValueError("Choose a separate folder for a different contract or feed selection")
+        if original != spec:
+            write_json(target.with_suffix(".job.json"), spec)
     elif any(path.iterdir()):
         raise ValueError("Choose a new output directory")
     else:
         write_json(job,spec)
-    if (path/"report.json").exists():
-        return check(path)
+    if target.with_suffix(".report.json").exists():
+        return check(target)
     cache=path/("blocchi" if (path/"blocchi").exists() else "blocks")
     cache.mkdir(exist_ok=True)
 
@@ -343,18 +387,20 @@ def download(path,i,first,final,kinds,acquire):
         for a,b in windows(first,final):
             streams={}
             for kind in kinds:
-                fp=cache/f"{a}_{b}_{kind}.json"
-                if not fp.exists():
-                    print(f"{i.id} {a} -> {b} exclusive | {kind}", flush=True)
-                    stream=acquire(a,b,kind)
-                    if not stream:
-                        raise RuntimeError(f"No {kind} bars for {a} - {b} exclusive. Check calendar and permissions")
-                    write_json(fp,sorted(stream.items()))
                 rows={}
-                for ts,v in json.loads(fp.read_text(encoding="utf-8")):
-                    insert(rows,ts,v,epoch(a),epoch(b),kind)
-                if not rows:
-                    raise ValueError(f"Empty block {fp}")
+                for start, end, fp in cached_ranges(cache, kind, a, b):
+                    if fp is None:
+                        print(f"{i.id} {start} -> {end} exclusive | {kind}", flush=True)
+                        stream=acquire(start,end,kind)
+                        if not stream:
+                            raise RuntimeError(f"No {kind} bars for {start} - {end} exclusive. Check calendar and permissions")
+                        fp=cache/f"{start}_{end}_{kind}.json"
+                        write_json(fp,sorted(stream.items()))
+                    records=json.loads(fp.read_text(encoding="utf-8"))
+                    if not records:
+                        raise ValueError(f"Empty block {fp}")
+                    for ts,v in records:
+                        insert(rows,ts,v,epoch(start),epoch(end),kind)
                 streams[kind]=rows
             yield streams
     return export(path,i,first,final,"IBKR TWS API",kinds,blocks())
@@ -474,7 +520,7 @@ def main():
     print("Unflagged rows with all feeds and volume",r["full_rows"])
     if r["full_rows"]<r["rows"] or r["internal_gap_minutes"]:
         print("WARNING | check coverage",r["flags"])
-    print("CSV and report in",args.out)
+    print("CSV", (args.out if args.out.is_dir() else args.out.parent) / r.get("csv", "m1.csv"))
     return 0
 
 
