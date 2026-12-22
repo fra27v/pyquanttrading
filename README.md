@@ -158,13 +158,13 @@ python benchmark.py data/xnas --policy strict
 python benchmark.py data/xnas --policy bridge-invalid
 ```
 
-- **bridge-invalid** (default) skips one isolated absent minute or one entirely missing exit-side open/high/low between observed minutes. No position opens on a skipped minute.
+- **bridge-invalid** (default) skips one isolated absent minute or a bounded one-sided quote outage as described below. No position opens on a skipped minute.
 - **resume** skips only a single absent minute between valid quotes. Missing required exit data invalidates the trial.
 - **strict** invalidates trials crossing missing minutes, unavailable exit bars or short sessions.
 
 Both tolerant policies assume no barrier was hit in the skipped minute. This is an assumption, since a price could have touched a barrier and returned unseen. The next valid bar follows the usual execution rules. An open at or beyond a barrier settles the trade at that open. Otherwise a single touch settles at the threshold. If both thresholds are touched with the open inside the interval, the result is ambiguous. With neither touch the position stays open.
 
-Longer intraday holes and late session starts still invalidate carried trials. A short session carries to the next observed session at its scheduled opening minute under both tolerant policies. The simulation uses local dates without an exchange calendar or interpolation. Market statistics remain unchanged. Unresolved positions at file end remain pending.
+Longer gaps in timestamps and late session starts still invalidate carried trials. A short session carries to the next observed session at its scheduled opening minute under both tolerant policies. The simulation uses local dates without an exchange calendar or interpolation. Market statistics remain unchanged. Unresolved positions at file end remain pending.
 
 The continuity table counts trials crossing isolated holes (bridged) and short sessions (early_carry). Counts can overlap. The post_gap_exits column replaces unconfirmed and counts resolved TP or SL on the first valid bar after a skipped minute. These outcomes are included in the win rate.
 
@@ -189,3 +189,11 @@ Levels are percentages, symmetric around the entry. They do not impose a time li
 - **median_minutes** combines all resolved wins and losses in elapsed minutes. **same_day_pct** is the percentage of resolved trades closed on their local entry date.
 - **bridge-invalid** can now continue through one partial or inconsistent exit bar between complete same-side bars exactly one minute apart in the same session. Every available positive finite OHLC observation must lie strictly inside the trade thresholds. An unseen touch remains possible. Known opening fills take priority. Consecutive damaged bars do not qualify. No prices are interpolated.
 - **partial_trials** counts affected trials once per configuration. **resolved_partial** counts those that later resolve. **exit_issues** lists local timestamps, sides, raw OHLC, causes and impact across all tested levels. The HTML shows the top 20. Invalidations count exit failures, excluding session breaks. Assumed continuations count events and can exceed the number of trials.
+
+### One-sided quote outages
+
+Under `bridge-invalid`, an existing short can wait for up to five consecutive missing ASK minutes while BID continues. Longs use the reverse rule. This includes missing quotes at the scheduled session open. Set `--max-side-gap 10` to test a longer limit or `--max-side-gap 1` for a tighter comparison.
+
+The extension requires consecutive M1 timestamps, a usable opposite open/high/low throughout and a usable exit-side bar returning in the same session. No new entries are made without both opening quotes. An outage above the limit, an unconfirmed return at file end or missing timestamps do not qualify for this extension. The original isolated intraday minute rule still applies independently.
+
+The first returning bar is processed normally, including an opening fill beyond a threshold. No missing price is inferred from the opposite side. A touch during the outage can go unseen. Compare bridged and post_gap_exits with the tighter run. See exit_quality for skipped minutes by side.

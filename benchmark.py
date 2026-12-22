@@ -98,15 +98,31 @@ class TouchIndex:
                 return None
 
 
-def session_paths(times, quotes, dates, minutes, start, end, policy):
+def session_paths(times, quotes, dates, minutes, start, end, policy,
+                  opposite=None, max_side_gap=5):
     """Classify transitions into each observed minute without filling prices."""
     n = len(times)
     keep = list(range(n))
     if policy == "bridge-invalid":
-        keep = [i for i in keep if not (
-            0 < i < n-1 and quotes[i] is None and quotes[i-1] and quotes[i+1]
-            and dates[i-1] == dates[i+1]
-            and times[i+1]-times[i] == 60 == times[i]-times[i-1])]
+        skip = set()
+        for i, bar in enumerate(quotes):
+            if bar is not None or not i or quotes[i-1] is None:
+                continue
+            j = i+1
+            while j < n and quotes[j] is None:
+                j += 1
+            if j == n or dates[i] != dates[j] or times[j]-times[i] != 60*(j-i):
+                continue
+            opening = dates[i-1] != dates[i] and minutes[i] == start
+            inside = dates[i-1] == dates[i] and times[i]-times[i-1] == 60
+            if inside and j-i == 1:
+                skip.add(i)  # Original single-minute policy.
+            elif (opposite is not None and (inside or opening) and j-i <= max_side_gap
+                  and quotes[j][0] is not None and math.isfinite(quotes[j][1])
+                  and all(opposite[t] and opposite[t][0] is not None
+                          and math.isfinite(opposite[t][1]) for t in range(i,j))):
+                skip.update(range(i,j))
+        keep = [i for i in keep if i not in skip]
     breaks = [len(keep)+1]*len(keep)
     bridges, early = [0], [0]
     for k in range(1,len(keep)):
@@ -115,12 +131,13 @@ def session_paths(times, quotes, dates, minutes, start, end, policy):
         short_day = overnight and minutes[a] < end-1
         bridge = (not overnight and policy != "strict" and times[b]-times[a] == 120
                   and quotes[a] is not None and quotes[b] is not None)
-        bridges.append(bridges[-1]+int(bridge))
+        skipped = b-a-1
+        bridges.append(bridges[-1]+(skipped or int(bridge)))
         early.append(early[-1]+int(short_day))
         if overnight:
-            blocked = minutes[b] != start or (short_day and policy == "strict")
+            blocked = minutes[a+1] != start or (short_day and policy == "strict")
         else:
-            blocked = times[b]-times[a] != 60 and not bridge
+            blocked = times[b]-times[a] != 60 and not bridge and not skipped
         if blocked:
             breaks[k-1] = k
     for k in range(len(keep)-2,-1,-1):
@@ -336,10 +353,12 @@ def analyze(path, args):
     diagnostics = []
     levels = getattr(args,"levels",LEVELS)
     rate = getattr(args,"fee_rate",0)
+    limit = getattr(args,"max_side_gap",5)
     for side, index in (("LONG",0), ("SHORT",1)):
         bars = sides[index]
         # Only an entirely absent O/H/L can be skipped. Never discard a known open.
-        indices, stops, holes, carries = session_paths(times,bars,dates,minutes,start,end,policy)
+        indices, stops, holes, carries = session_paths(times,bars,dates,minutes,start,end,policy,
+                                                      sides[1-index],limit)
         timeline = [times[i] for i in indices]
         counts = [0] + [anomalies[i+1] for i in indices]
         tree = TouchIndex([bars[i] for i in indices])
@@ -360,7 +379,7 @@ def analyze(path, args):
     diagnostics.sort(key=lambda d: (-d["invalidations"],-d["assumed_continuations"]))
     with path.open("rb") as f:
         digest = hashlib.file_digest(f,"sha256").hexdigest()
-    return dict(exit_issues=diagnostics, exit_quality=side_quality, file=path.name, sha256=digest, settings=dict(levels=list(levels),policy=policy, zone=args.zone, session=args.session,
+    return dict(exit_issues=diagnostics, exit_quality=side_quality, file=path.name, sha256=digest, settings=dict(max_side_gap=limit,levels=list(levels),policy=policy, zone=args.zone, session=args.session,
                 step=args.step, quantity=args.quantity, fee=args.fee, fee_rate=rate),
                 quality=dict(bridged_minutes=bridges[-1], masked_quotes=len(times)-len(keep),
                              early_transitions=early[-1], days=len(days), minutes=len(times), invalid_quotes=excluded,
@@ -409,8 +428,8 @@ def render(report):
              "with_anomaly","resolved_with_anomaly")
     html += table([{k:v for k,v in s.items() if k not in audit and not isinstance(v,dict)} for s in sims])
     html += """<h2>Continuity checks</h2><p>Bridged and early carry count trials passing
-    isolated holes or short sessions. They can overlap. Post-gap exits count resolved TP or SL
-    on the first valid bar after an isolated hole. A prior touch may have gone unseen. Missing prices are never interpolated.</p>"""
+    quote holes or short sessions. They can overlap. Post-gap exits count resolved TP or SL
+    on the first valid bar after a quote hole. A prior touch may have gone unseen. Missing prices are never interpolated.</p>"""
     html += table([dict(side=k,**v) for k,v in report["exit_quality"].items()])
     html += "<p>Invalid gap counts blocked transitions. Invalid exit counts insufficient exit-side data. With anomaly counts trials encountering a flagged quote, including resolved trials.</p>"
     html += table([{k:s[k] for k in ("side","target_pct",*audit)} for s in sims])
@@ -441,6 +460,8 @@ def main():
     parser.add_argument("inputs", nargs="+", type=Path)
     parser.add_argument("--policy", choices=("resume", "strict", "bridge-invalid"),
                         default=DEFAULT_POLICY, help="Session and isolated missing-minute handling (default: %(default)s)")
+    parser.add_argument("--max-side-gap", type=int, default=5,
+                        help="Maximum consecutive one-sided missing minutes to bridge (default 5)")
     parser.add_argument("--zone", default="Europe/Rome")
     parser.add_argument("--session", default="09:00-17:30")
     parser.add_argument("--step", type=int, default=5)
@@ -451,6 +472,8 @@ def main():
     parser.add_argument("--fee-rate", type=float, default=0, help="Decimal rate on each order value")
     parser.add_argument("--out", type=Path)
     args = parser.parse_args()
+    if args.max_side_gap < 1:
+        parser.error("Use a positive --max-side-gap")
     if any(not 0 < x < 100 for x in args.levels) or len(set(args.levels)) != len(args.levels):
         parser.error("Use distinct levels between 0 and 100 percent")
     if not 0 <= args.fee_rate < 1:

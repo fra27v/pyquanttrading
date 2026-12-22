@@ -170,3 +170,29 @@ class SideValidationTests(unittest.TestCase):
                      "LONG",1,60,3,[3,3],dates=[1,1],fee_rate=0.0005)
         self.assertAlmostEqual(r["mean_net"],120-3-3.06)
         self.assertEqual((r["median_minutes"],r["same_day_pct"]),(1,100))
+
+
+class SideGapTests(unittest.TestCase):
+    def run_gap(self, length=4, opening=True, limit=5, policy="bridge-invalid",
+                opposite=True, side="SHORT", price=102):
+        times = [0]+[(1440 if opening else 1)*60+i*60 for i in range(length+1)]
+        dates = [t//86400 for t in times]
+        mins = [t//60%1440 for t in times]
+        bars = [(100,)*4]+[None]*length+[(price,)*4]
+        other = [(100,)*4 if opposite else None]*len(times)
+        keep, stops, holes, early = b.session_paths(times,bars,dates,mins,0,1 if opening else 10,
+                                                    policy,other,limit)
+        return b.simulate([times[i] for i in keep],b.TouchIndex([bars[i] for i in keep]),
+                          [(0,100)],side,1,1,0,stops,holes,early)
+
+    def test_missing_ask_at_reopen(self):
+        r=self.run_gap()
+        self.assertEqual((r["SL"],r["mean_net"],r["post_gap_exits"]),(1,-2,1))
+        self.assertEqual(r["SL_minutes"]["p50"],1444)
+        self.assertEqual(self.run_gap(price=100)["pending"],1)
+
+    def test_bounds_and_policy(self):
+        self.assertEqual(self.run_gap(length=5,opening=False,side="LONG")["TP"],1)
+        for kwargs in (dict(length=6),dict(limit=3),dict(opposite=False),
+                       dict(policy="strict"),dict(policy="resume")):
+            self.assertEqual(self.run_gap(**kwargs)["invalid"],1)
