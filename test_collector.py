@@ -1,6 +1,6 @@
 """Offline collector tests."""
 import io
-from contextlib import redirect_stdout
+from contextlib import redirect_stdout, redirect_stderr
 from types import SimpleNamespace
 from unittest.mock import patch
 import tempfile
@@ -116,6 +116,7 @@ class Tests(unittest.TestCase):
             def reqHistoricalData(self,req,contract,end,duration,bar,feed,rth,fmt,live,options):
                 calls.append((contract.conId,contract.exchange,contract.secType,contract.currency,
                               contract.includeExpired,bar,feed,rth,fmt,live))
+                self.wrapper.error(req,1780000000,2188,"real-time subscription required","")
                 if contract.conId==999:
                     self.wrapper.error(req,1780000000,162,"no permissions","")
                     return
@@ -128,6 +129,7 @@ class Tests(unittest.TestCase):
               "ibapi.wrapper":SimpleNamespace(EWrapper=type("Wrapper",(),{})),
               "ibapi.contract":SimpleNamespace(Contract=SimpleNamespace)}
         with patch.dict("sys.modules",mock),patch.object(c.time,"sleep"):
+            warnings = self.enterContext(redirect_stderr(io.StringIO()))
             ib=c.tws_factory()
             for item in (A,B,c.Instrument("XYZ","XYZ",123,"SMART","STK","EUR","")):
                 for kind in c.FEEDS:
@@ -136,6 +138,7 @@ class Tests(unittest.TestCase):
                     self.assertEqual(bars[LO],(10,11,8,9,100) if kind=="TRADES" else (10,11,8,9))
                     self.assertEqual(calls[-1],(item.conid,item.exchange,item.sec_type,item.currency,
                                      item.sec_type=="FUT","1 min",kind,0,2,False))
+            self.assertIn("Warning | IB 2188", warnings.getvalue())
             with self.assertRaisesRegex(RuntimeError,"162"):
                 ib.fetch(c.Instrument("X","X",999,"SMART","STK","USD",""),DAY,DAY+c.DAY,"TRADES")
 

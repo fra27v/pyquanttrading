@@ -246,6 +246,10 @@ def tws_factory():
             if code in (2104, 2106, 2107, 2108, 2158):
                 return
             notice = f"IB {code} | {msg}"
+            # IBKR may still deliver historical bars after a real-time entitlement notice.
+            if code == 2188:
+                print(f"Warning | {notice}", file=sys.stderr)
+                return
             if code in (326, 502, 504, 1100, 1300) or (not self.api_ready.is_set() and code == 503):
                 self.halt(notice)
             elif reqId == self.active and code not in (2174, 2176):
