@@ -38,9 +38,23 @@ python collector.py download --help
 
 The interpreter path should be inside `.venv`. The tests simulate Gateway and do not check market data permissions.
 
-## Download one day of Micro Nasdaq-100 data
+## Configure IB Gateway
 
-Start IB Gateway on the same machine and sign in. Check **Configure → Settings → API → Settings → Socket port**. The collector connects to `127.0.0.1`, using port `4002` for paper by default. For live sessions use `--port 4001` or the port configured in Gateway. No credentials are stored in the project.
+Start IB Gateway on the same machine and sign in. Check **Configure → Settings → API → Settings → Socket port**. The collector connects to `127.0.0.1` and only requests historical data.
+
+[config.toml](config.toml) sets the shared download defaults. The default **port is 4001** (typically live), the client ID is 71 and the requested feeds are `TRADES,BID,ASK`.
+
+For personal settings, copy [config.local.example.toml](config.local.example.toml) to `config.local.toml` beside `collector.py`. Git ignores this local file. The example switches to port 4002 for paper sessions. If your Gateway listens on 4001, no local file is needed.
+
+Each setting is resolved independently. Command-line options (`--port`, `--client`, `--feeds`) override local settings, which override shared defaults. Only include keys you want to change. For example, to change just the client ID while keeping port 4001 and all three feeds, use this local file.
+
+```toml
+client = 72
+```
+
+Unknown keys stop the download. Offline import and verification do not read Gateway settings.
+
+## Download one day of Micro Nasdaq-100 data
 
 ```bash
 python collector.py download MNQ_202703 --start 2026-12-18 --end 2026-12-18 --out data/nasdaq

@@ -1,0 +1,4 @@
+# Shared download defaults for IB Gateway on localhost.
+port = 4001
+client = 71
+feeds = "TRADES,BID,ASK"

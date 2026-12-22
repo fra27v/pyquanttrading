@@ -139,16 +139,34 @@ class Tests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError,"162"):
                 ib.fetch(c.Instrument("X","X",999,"SMART","STK","USD",""),DAY,DAY+c.DAY,"TRADES")
 
+    def test_local_settings(self):
+        with tempfile.TemporaryDirectory() as folder:
+            config = Path(folder) / "config.toml"
+            config.write_bytes(c.CONFIG.read_bytes())
+            local = config.with_name("config.local.toml")
+            with patch.object(c, "CONFIG", config):
+                defaults = c.download_settings()
+                self.assertEqual(defaults, dict(port=4001, client=71, feeds="TRADES,BID,ASK"))
+                local.write_bytes(Path(__file__).with_name("config.local.example.toml").read_bytes())
+                self.assertEqual(c.download_settings(), defaults | {"port": 4002})
+                local.write_text("prot = 4002")
+                with self.assertRaisesRegex(ValueError, "prot"):
+                    c.download_settings()
+
     def test_gateway_cli(self):
-        for port, extra in [(4002, []), (4001, ["--port", "4001"])]:
+        for port, extra in [(4001, []), (4002, []), (4003, ["--port", "4003"])]:
             with self.subTest(port=port), tempfile.TemporaryDirectory() as folder:
+                config = Path(folder) / "config.toml"
+                config.write_bytes(c.CONFIG.read_bytes())
+                if port != 4001:
+                    config.with_name("config.local.toml").write_text("port = 4002")
                 out = Path(folder) / "data"
                 argv = ["collector.py", "download", A.id, "--start", str(DAY),
                         "--end", str(DAY), "--out", str(out), *extra]
                 with patch.object(c.sys, "argv", argv), patch.object(c, "tws_factory") as factory:
                     api = factory.return_value
                     api.fetch.side_effect = [{LO: T}, {LO: BID}, {LO: ASK}]
-                    with redirect_stdout(io.StringIO()):
+                    with patch.object(c, "CONFIG", config), redirect_stdout(io.StringIO()):
                         self.assertEqual(c.main(), 0)
                     api.start_local.assert_called_once_with(port, 71)
                     self.assertEqual([x.args[-1] for x in api.fetch.call_args_list], list(c.FEEDS))

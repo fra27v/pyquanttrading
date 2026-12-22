@@ -1,0 +1,3 @@
+# Copy to config.local.toml for a paper Gateway session.
+# Omitted settings inherit their values from config.toml.
+port = 4002

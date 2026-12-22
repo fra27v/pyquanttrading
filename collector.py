@@ -7,6 +7,7 @@ import hashlib
 import json
 import math
 import sys
+import tomllib
 import threading
 import time
 from dataclasses import asdict, dataclass
@@ -382,6 +383,34 @@ def run_tws(args,i,feeds):
             api.disconnect()
 
 
+CONFIG = Path(__file__).resolve().with_name("config.toml")
+
+
+def download_settings():
+    settings = {}
+    required = {"port", "client", "feeds"}
+    for path in (CONFIG, CONFIG.with_name("config.local.toml")):
+        if path != CONFIG and not path.exists():
+            continue
+        try:
+            with path.open("rb") as stream:
+                values = tomllib.load(stream)
+        except tomllib.TOMLDecodeError as exc:
+            raise ValueError(f"{path.name}: {exc}") from exc
+        unknown = values.keys() - required
+        if unknown:
+            raise ValueError(f"{path.name}: unknown settings {sorted(unknown)}")
+        if path == CONFIG and required - values.keys():
+            raise ValueError(f"{path.name}: missing settings {sorted(required - values.keys())}")
+        for key in ("port", "client"):
+            if key in values and type(values[key]) is not int:
+                raise ValueError(f"{path.name}: {key} must be an integer")
+        if "feeds" in values and not isinstance(values["feeds"], str):
+            raise ValueError(f"{path.name}: feeds must be a comma-separated string")
+        settings.update(values)
+    return settings
+
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     sub=parser.add_subparsers(dest="action",required=True)
@@ -393,10 +422,10 @@ def main():
         p.add_argument("--end",type=date.fromisoformat,required=True,help="Last completed UTC date, inclusive")
         p.add_argument("--out",type=Path,required=True)
         if name=="download":
-            p.add_argument("--port", type=int, default=4002,
+            p.add_argument("--port", type=int, default=argparse.SUPPRESS,
                            help="Local socket port for IB Gateway (paper 4002, live 4001)")
-            p.add_argument("--client", type=int, default=71, help="Unused IBKR client ID (default 71)")
-            p.add_argument("--feeds",default="TRADES,BID,ASK",help="Comma-separated feed names")
+            p.add_argument("--client", type=int, default=argparse.SUPPRESS, help="Unused IBKR client ID")
+            p.add_argument("--feeds",default=argparse.SUPPRESS,help="Comma-separated feed names")
         else:
             p.add_argument("--json",type=Path,required=True)
     sub.add_parser("verify").add_argument("out",type=Path)
@@ -420,6 +449,9 @@ def main():
         if i is None:
             raise ValueError(f"Instrument missing from {args.catalog}")
         if args.action=="download":
+            args = argparse.Namespace(**(download_settings() | vars(args)))
+            if not 1 <= args.port <= 65535 or args.client < 0:
+                raise ValueError("Expected port 1-65535 and a non-negative client ID")
             feeds=tuple(k.strip().upper() for k in args.feeds.split(","))
             if len(set(feeds))!=len(feeds) or not set(feeds)<=set(FEEDS):
                 raise ValueError("Use TRADES, BID, ASK without duplicates")

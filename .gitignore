@@ -17,3 +17,4 @@ strumenti.local.csv
 data/
 **/blocks/
 instruments.local.csv
+config.local.toml
