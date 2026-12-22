@@ -12,6 +12,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 US = "America/New_York"
+DEFAULT_POLICY = "bridge-invalid"
 LEVELS = (0.5, 1, 2, 3, 5)
 
 
@@ -112,7 +113,7 @@ def simulate(times, quotes, entries, side, level, quantity, fee, breaks,
              bridges=None, early=None):
     wins, losses, pnl = [], [], []
     ambiguous = invalid = pending = 0
-    uncertain = bridged = carried = 0
+    post_gap_exits = bridged = carried = 0
     long = side == "LONG"
     for i, price in entries:
         delta = price * level / 100
@@ -122,12 +123,6 @@ def simulate(times, quotes, entries, side, level, quantity, fee, breaks,
             invalid += 1
             continue
         last = len(times)-1 if j is None else j
-        # A first touch on the confirmation bar cannot validate a missing minute.
-        if (bridges is not None and j is not None and j > i
-                and bridges[j] > bridges[j-1]):
-            uncertain += 1
-            invalid += 1
-            continue
         if bridges is not None and bridges[last] > bridges[i]:
             bridged += 1
         if early is not None and early[last] > early[i]:
@@ -147,12 +142,14 @@ def simulate(times, quotes, entries, side, level, quantity, fee, breaks,
             continue
         else:
             exit_price = hi if h >= hi else lo
+        if bridges is not None and j > i and bridges[j] > bridges[j-1]:
+            post_gap_exits += 1
         move = (exit_price-price) * (1 if long else -1)
         (wins if move > 0 else losses).append((times[j]-times[i])/60)
         pnl.append(move*quantity - 2*fee)
     return dict(side=side, target_pct=level, entries=len(entries), TP=len(wins), SL=len(losses),
                 ambiguous=ambiguous, invalid=invalid, pending=pending,
-                bridged=bridged, early_carry=carried, unconfirmed=uncertain,
+                bridged=bridged, early_carry=carried, post_gap_exits=post_gap_exits,
                 win_pct=100*len(wins)/len(pnl) if pnl else None,
                 mean_net=stats.fmean(pnl) if pnl else None,
                 TP_minutes=summary(wins), SL_minutes=summary(losses))
@@ -233,7 +230,7 @@ def analyze(path, args):
             daily.append(100*math.log(close/last))
         last = close
         intraday.append(100*(close/opening-1))
-    policy = getattr(args, "policy", "resume")
+    policy = getattr(args, "policy", DEFAULT_POLICY)
     keep, breaks, bridges, early = session_paths(times,quotes,dates,minutes,start,end,policy)
     sim_times = [times[i] for i in keep]
     results = []
@@ -290,11 +287,11 @@ def render(report):
     outcomes in quote currency after the configured fee per order. Zero fee means gross.
     No slippage or financing. Ambiguous, invalid and pending outcomes are excluded.</p>"""
     sims = report["simulations"]
-    audit = ("bridged","early_carry","unconfirmed")
+    audit = ("bridged","early_carry","post_gap_exits")
     html += table([{k:v for k,v in s.items() if k not in audit and not isinstance(v,dict)} for s in sims])
     html += """<h2>Continuity checks</h2><p>Bridged and early carry count trials passing
-    isolated holes or short sessions. They can overlap. Unconfirmed is the subset of invalid
-    trials touching a barrier on the first bar after a hole. Missing prices are never interpolated.</p>"""
+    isolated holes or short sessions. They can overlap. Post-gap exits count resolved TP or SL
+    on the first valid bar after an isolated hole. A prior touch may have gone unseen. Missing prices are never interpolated.</p>"""
     html += table([{k:s[k] for k in ("side","target_pct",*audit)} for s in sims])
     html += "<h2>Elapsed minutes to TP or SL</h2><p>Includes closed hours. Zero means the entry bar.</p>"
     html += table([dict(side=s["side"],target_pct=s["target_pct"],hit=k,**s[k+"_minutes"])
@@ -319,7 +316,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("inputs", nargs="+", type=Path)
     parser.add_argument("--policy", choices=("resume", "strict", "bridge-invalid"),
-                        default="resume", help="Session and isolated missing-minute handling")
+                        default=DEFAULT_POLICY, help="Session and isolated missing-minute handling (default: %(default)s)")
     parser.add_argument("--zone", default="Europe/Rome")
     parser.add_argument("--session", default="09:00-17:30")
     parser.add_argument("--step", type=int, default=5)

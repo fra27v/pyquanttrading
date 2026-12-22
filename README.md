@@ -158,10 +158,12 @@ python benchmark.py data/xnas --policy strict
 python benchmark.py data/xnas --policy bridge-invalid
 ```
 
-- **resume** (default) carries an existing position across one absent intraday minute only when the preceding and following quotes are valid and the entire following exit-side bar stays strictly inside the thresholds. If that first bar touches either barrier the outcome is invalid (unconfirmed). Longer holes remain invalid. A short session carries to the next observed session at its scheduled opening minute, using the actual opening exit quote even beyond a barrier. A late start still invalidates carried trials.
-- **strict** reproduces the original invalidation rules for gaps, early closes and invalid quotes.
-- **bridge-invalid** also treats an isolated unusable quote between two consecutive valid neighbors as a missing minute under the same confirmation rule. Use this as a sensitivity check. It can hide a real touch. No mode opens a position on a missing or invalid quote.
+- **bridge-invalid** (default) skips one isolated absent minute or one unusable quote between valid minutes. No position opens on a skipped minute.
+- **resume** skips only a single absent minute between valid quotes. An invalid quote still invalidates the trial.
+- **strict** invalidates trials crossing missing minutes, invalid quotes or short sessions.
 
-The simulation uses no interpolation. It cannot prove the price stayed inside the thresholds during a hole or distinguish an early close from a truncated feed. It uses local date changes without an exchange calendar. Market statistics remain unchanged. The last session of a file has no next opening. Unresolved positions remain pending and never transfer between files.
+Both tolerant policies assume no barrier was hit in the skipped minute. This is an assumption, since a price could have touched a barrier and returned unseen. The next valid bar follows the usual execution rules. An open at or beyond a barrier settles the trade at that open. Otherwise a single touch settles at the threshold. If both thresholds are touched with the open inside the interval, the result is ambiguous. With neither touch the position stays open.
 
-In the continuity table, bridged and early_carry count trials crossing the respective events before a hit or file end, excluding trials stopped by a blocking gap or unconfirmed touch. Counts can overlap and include pending outcomes. Unconfirmed is included in invalid. The quality section counts candidate minutes and short-session transitions independently of trades.
+Longer intraday holes and late session starts still invalidate carried trials. A short session carries to the next observed session at its scheduled opening minute under both tolerant policies. The simulation uses local dates without an exchange calendar or interpolation. Market statistics remain unchanged. Unresolved positions at file end remain pending.
+
+The continuity table counts trials crossing isolated holes (bridged) and short sessions (early_carry). Counts can overlap. The post_gap_exits column replaces unconfirmed and counts resolved TP or SL on the first valid bar after a skipped minute. These outcomes are included in the win rate.

@@ -43,6 +43,7 @@ class BenchmarkTests(unittest.TestCase):
                         writer.writerow([ts,0 if m else ""]+[price-1]*4+[price+1]*4)
             args = SimpleNamespace(zone="Europe/Rome",session="15:00-15:02",step=5,quantity=1,fee=0)
             r=b.analyze(p,args)
+            self.assertEqual(r["settings"]["policy"], "bridge-invalid")
             self.assertEqual(r["market"]["US overlap"]["minutes"],2)
             self.assertEqual(r["market"]["All"]["volume"]["n"],2)
             self.assertAlmostEqual(r["daily"]["signed_gap_pct"]["mean"],2)
@@ -73,7 +74,7 @@ class ContinuityTests(unittest.TestCase):
         self.assertEqual((r["TP"],r["bridged"],r["TP_minutes"]["mean"]),(1,1,3))
         self.assertEqual(self.trial([0,2],[100,100])["pending"],1)
         self.assertEqual(self.trial([0,2],[100,100],"strict")["invalid"],1)
-        self.assertEqual(self.trial([0,2],[100,99])["unconfirmed"],1)
+        self.assertEqual(self.trial([0,2],[100,99])["SL"],1)
         self.assertEqual(self.trial([0,3],[100,100])["invalid"],1)
 
     def test_short_session(self):
@@ -83,9 +84,24 @@ class ContinuityTests(unittest.TestCase):
         self.assertEqual(self.trial([0,1441],[100,97])["invalid"],1)
         self.assertEqual(self.trial([0,1440],[100,97],"strict")["invalid"],1)
 
-    def test_bad_quotes_are_opt_in(self):
+    def test_isolated_bad_quotes(self):
         self.assertEqual(self.trial([0,1,2],[100,None,100])["invalid"],1)
         r=self.trial([0,1,2,3],[100,None,100,98],"bridge-invalid")
         self.assertEqual((r["bridged"],r["SL"]),(1,1))
-        self.assertEqual(self.trial([0,1,2],[100,None,98],"bridge-invalid")["invalid"],1)
+        self.assertEqual(self.trial([0,1,2],[100,None,98],"bridge-invalid")["SL"],1)
         self.assertEqual(self.trial([0,1,2,3],[100,None,None,100],"bridge-invalid")["invalid"],1)
+
+    def test_first_bar_after_hole(self):
+        for side in ("LONG", "SHORT"):
+            for high, low, outcome in [(101,100,"TP"),(100,99,"SL"),(101,99,"ambiguous")]:
+                if side == "SHORT" and outcome != "ambiguous":
+                    outcome = "SL" if outcome == "TP" else "TP"
+                tree=b.TouchIndex([(100,)*4,(100,high,low,100)])
+                result=b.simulate([0,120],tree,[(0,100)],side,1,1,0,[3,3],[0,1])
+                self.assertEqual(result[outcome],1)
+                self.assertEqual(result["invalid"],0)
+                self.assertEqual(result["post_gap_exits"],int(outcome!="ambiguous"))
+
+    def test_gap_open_execution(self):
+        r=self.trial([0,2],[100,97],"bridge-invalid")
+        self.assertEqual((r["SL"],r["mean_net"],r["post_gap_exits"]),(1,-3,1))
