@@ -2,12 +2,15 @@
 
 Python tools for quantitative trading research. The first component collects historical one-minute bars for one IBKR contract at a time. It requests TRADES, BID and ASK separately, aligns them by UTC minute and takes volume from trades. It never submits orders.
 
+See the [market data policy](docs/data-policy.md) for missing values, entry and exit decisions, and the proposed rules for indicators and model datasets.
+
 ## Project layout
 
 | Location | Purpose |
 | --- | --- |
 | `setup_env.py`, `collector.py`, `benchmark.py` | Run these commands from the repository root. |
 | [instruments.csv](instruments.csv) | Instrument IDs, contracts and data directories |
+| [docs/](docs/) | Data handling and research conventions |
 | [config/](config/) | IB Gateway defaults and optional local settings |
 | [lib/](lib/) | Shared Python modules for the command-line tools |
 | [software_tests/](software_tests/) | Offline unit and integration tests for the Python code, separate from model evaluation |
