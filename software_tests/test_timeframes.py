@@ -55,15 +55,73 @@ class Timeframes(unittest.TestCase):
         result = run(rows)
         self.assertEqual(result[4]["bid_c"], 16)
         self.assertEqual(result[4]["ask_n"], 4)
-        for key in ("ask_h", "volume", "trade_o"):
-            self.assertIsNone(result[4][key])
-            self.assertIsNotNone(result[5][key])
+        self.assertIsNone(result[0]["ask_h"])
+        self.assertEqual(result[4]["ask_o"], 11)
+        self.assertEqual(result[4]["ask_h"], 18)
+        self.assertEqual(result[4]["volume"], 7)
+        self.assertEqual(result[4]["volume_n"], 4)
+        self.assertEqual(result[4]["trade_n"], 4)
+        self.assertEqual(result[4]["trade_o"], 10)
+
+    def test_missing_ask_does_not_propagate(self):
+        rows = [minute(i) for i in range(5)]
+        rows[2]["ask_h"] = ""
+        rows[4]["ask_c"] = ""
+        for frame in ("M5", "H1", "D1", "W1"):
+            result = run(rows, frame)
+            self.assertEqual(result[2]["ask_c"], 13)
+            self.assertEqual(result[4]["ask_c"], 15)
+            self.assertEqual(result[4]["ask_n"], 3)
+            self.assertEqual(result[4]["bid_n"], 5)
+            self.assertEqual(result[4]["bid_c"], 16)
+
+    def test_week_boundary(self):
+        rows = [minute(i) for i in (0, 1440+509, 2880, 5760)]
+        result = run(rows, "W1")
+        self.assertEqual(result[0]["start_ts"], START - 3*86400)
+        self.assertEqual(result[1]["expected"], 2550)
+        self.assertEqual(result[1]["end_ts"], result[1]["available_ts"])
+        self.assertEqual(result[1]["closed"], 1)
+        self.assertEqual(result[1]["observed"], 2)
+        self.assertIsNone(result[2]["bid_c"])
+        self.assertEqual(result[3]["elapsed"], 1)
+        self.assertEqual(result[3]["bid_n"], 1)
+        self.assertEqual(result[3]["bid_o"], 5770)
+
+    def test_config_and_week_across_archives(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(instruments, "ROOT", Path(tmp)):
+            items, folders = instruments.load_catalog()
+            folder = folders["XNAS"]
+            folder.mkdir(parents=True)
+            config = Path(tmp)/"config.toml"
+            config.write_bytes(collector.CONFIG.read_bytes())
+            local = config.with_name("config.local.toml")
+            local.write_text('timeframes = ["W1"]')
+            for day, ts, price in [(date(2024,12,31), START-172800, 9), (date(2025,1,2), START, 12)]:
+                block = {"BID": {ts: (price,price,price,price)}}
+                collector.export(folder, items["XNAS"], day, day, "offline", ["BID"], [block])
+            with patch.object(timeframes, "CONFIG", config), redirect_stdout(io.StringIO()):
+                timeframes.main(["XNAS","--year","2025"])
+                dest, = (folder/"timeframes").glob("*.csv")
+                with dest.open(newline="") as src:
+                    row, = csv.DictReader(src)
+                self.assertEqual(row["W1_bid_o"], "9.0")
+                self.assertEqual(row["W1_bid_c"], "12.0")
+                self.assertEqual(row["W1_bid_n"], "2")
+                self.assertNotIn("M5_closed", row)
+                self.assertEqual(len(json.loads(dest.with_suffix(".json").read_text())["history"]), 1)
+                timeframes.main(["XNAS","--year","2025","--frames","M5"])
+                other, = set((folder/"timeframes").glob("*.csv")) - {dest}
+                with other.open(newline="") as src:
+                    row, = csv.DictReader(src)
+                self.assertNotIn("W1_closed", row)
+                self.assertIn("M5_closed", row)
 
     def test_missing_minute_and_missing_close(self):
         result = run([minute(i) for i in (0,1,3,4,5,6,10)])
         self.assertEqual(result[3]["observed"], 4)
         self.assertEqual(result[3]["closed"], 1)
-        self.assertIsNone(result[3]["bid_c"])
+        self.assertEqual(result[3]["bid_c"], 16)
         self.assertEqual(result[4]["bid_o"], 15)
         self.assertEqual(result[5]["closed"], 0)
         self.assertEqual(result[6]["start_ts"], START + 600)
@@ -79,11 +137,11 @@ class Timeframes(unittest.TestCase):
         self.assertEqual(result[-1]["observed"], 1)
         daily = run(rows, "D1")
         self.assertEqual(daily[-2]["expected"], 510)
-        self.assertIsNone(daily[-2]["bid_c"])
+        self.assertEqual(daily[-2]["bid_c"], 521)
         self.assertEqual(daily[-1]["bid_o"], 10)
 
     def test_reject_invalid_settings_and_order(self):
-        for names in (["M1"], ["M60", "H1"], ["H9"], ["W1"]):
+        for names in (["M1"], ["M60", "H1"], ["H9"], ["W2"]):
             with self.assertRaises(ValueError):
                 periods(names, 510)
         with self.assertRaises(ValueError):
@@ -99,7 +157,9 @@ class Timeframes(unittest.TestCase):
             day = date(2025, 1, 2)
             block = {"BID": {START + i*60: (10,11,9,10) for i in range(5)}}
             report = collector.export(folder, items["XNAS"], day, day, "offline", ["BID"], [block])
-            with redirect_stdout(io.StringIO()):
+            config = Path(tmp)/"config.toml"
+            config.write_bytes(collector.CONFIG.read_bytes())
+            with patch.object(timeframes, "CONFIG", config), redirect_stdout(io.StringIO()):
                 timeframes.main(["XNAS", "--year", "2025"])
             dest, = (folder/"timeframes").glob("*.csv")
             meta = json.loads(dest.with_suffix(".json").read_text())

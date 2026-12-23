@@ -174,7 +174,15 @@ python timeframes.py XNAS --year 2025 --frames M5 M15 H1
 python timeframes.py XNAS
 ```
 
-The default periods are M5, M15, M30, H1, H4 and D1. The input can also be a collector CSV or folder with matching reports. Use `--catalog` for a private catalog. Each input is verified and processed independently, with no merging across files. The year filter uses the start year in the filename.
+Set the shared list in [config/config.toml](config/config.toml). To change it locally, put a replacement list in `config/config.local.toml`. The command-line `--frames` option takes precedence. M1 is always included as the source.
+
+```toml
+timeframes = ["M5", "M15", "M30", "H1", "H4", "D1", "W1"]
+```
+
+The input can also be a collector CSV or folder with matching reports. Use `--catalog` for a private catalog. Each input is verified and produces its own output. The year filter selects output sources by start year in the filename.
+
+**W1** runs from Monday's local session open through Friday's scheduled close. Expected coverage assumes five regular sessions, including holidays in the count. Weekend rows retain the other frames and leave W1 blank. When a file begins midweek, the script checks nearby dated archives for the same instrument in the same folder, including those outside `--year`. Earlier observations in that week initialize the running aggregates without adding output rows. The JSON lists contributing archives and checksums. Missing history gives a partial week. Incompatible contracts, sources, feed selections or conflicting history rows stop the build. Rerun after adding earlier data.
 
 Find the derived CSV and its JSON metadata in the adjacent `timeframes/` directory, for example `data/etf/XNAS/timeframes/`. Each name includes the source stem and a hash of the input identity and settings. Repeating the same run replaces its derived files. Original M1 archives stay unchanged.
 
@@ -189,11 +197,14 @@ Each observed session minute retains the original M1 columns. The appended colum
 | 09:05 | 09:06 | 09:05 | 1 | 0 |
 | 09:06 | 09:07 | 09:05 | 2 | 0 |
 
-For a snapshot on the 09:06 row, shift 1 is the 09:04 row. Within a session look up the row whose `available_ts` equals the current `M5_start_ts` and check `M5_closed = 1`. For older shifts follow the same rule from that row. If the expected closing row is missing, keep that shift unavailable. Do not silently substitute an older candle. Across sessions use explicit trading-session boundaries. The script stores only shift zero.
+For the 09:06 row, shift 1 normally comes from the 09:04 row. Locate the previous scheduled interval and take its last available snapshot once its `end_ts` has passed. If 09:04 is missing, use the last observed snapshot from 09:00–09:04 at or after 09:05. Never silently substitute an older interval for an entirely missing one. The script stores only shift zero.
 
-- `--session 09:00-17:30 --zone Europe/Rome` sets the default local window. Choose the appropriate session per market. Intervals start at session open and stop at scheduled close. D1 spans that session. The last H1 on XNAS runs 17:00–17:30. Overnight windows and exchange holiday calendars are outside this version.
-- Each prefix includes UTC `start_ts`, scheduled minutes `expected`, minutes elapsed since interval start `elapsed`, rows `observed` and a `closed` flag for the scheduled last minute. An early end never retroactively closes an incomplete interval.
-- For each of `trade`, `bid` and `ask`, the suffixes `o/h/l/c` give the first open, running high, running low and latest close. The suffix `n` counts usable source bars. Volume is summed separately with its own `volume_n`. See the [coverage rules](docs/data-policy.md#timeframe-snapshots) before using any closed row.
+- `--session 09:00-17:30 --zone Europe/Rome` sets the default local window. Choose the appropriate session per market. Intraday intervals start at session open and stop at scheduled close. D1 spans that session. The last H1 on XNAS runs 17:00–17:30. Overnight windows and exchange holiday calendars are outside this version.
+- Each prefix includes UTC `start_ts` and exclusive `end_ts`, scheduled minutes `expected`, session minutes elapsed `elapsed`, rows `observed` and a `closed` flag for the scheduled last minute. An early end never retroactively changes an earlier snapshot.
+- For each of `trade`, `bid` and `ask`, aggregate only usable M1 bars. The suffixes `o/h/l/c` give the first available open, running high, running low and latest available close. The suffix `n` counts usable source bars. Volume is summed separately with its own `volume_n`. Even one observation gives a partial aggregate. Missing all observations leaves the corresponding values blank.
+- For example, a missing ASK at 09:02 leaves four usable ASK bars in an otherwise complete M5. At 09:05, `M5_ask_n = 4`, `M5_observed = 5` and the aggregate remains available. A partial close can be stale. Use raw M1 quotes for fills. See the [coverage rules](docs/data-policy.md#timeframe-snapshots).
+
+Rebuild existing snapshots to adopt the new policy. Schema 2 uses a different filename hash so older strict outputs can coexist.
 
 ## Offline M1 benchmark
 

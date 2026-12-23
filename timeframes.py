@@ -4,14 +4,54 @@ import csv
 import hashlib
 import json
 from dataclasses import asdict
+from datetime import datetime, timezone
+from itertools import chain
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import collector
 from lib.instruments import CATALOG, datasets, load_catalog
-from lib.timeframes import FIELDS, periods, session_bounds, snapshots
+from lib.settings import CONFIG, load_settings
+from lib.timeframes import FIELDS, periods, session_bounds, snapshots, week_start
 
-DEFAULTS = ("M5", "M15", "M30", "H1", "H4", "D1")
+def week_history(path, report, zone, start, first):
+    """Read only earlier timestamps in the same local week from sibling archives."""
+    monday = week_start(datetime.fromtimestamp(first, zone), start)
+    lower = int(monday.timestamp())
+    history = {}
+    sources = []
+    if first <= lower:
+        return [], sources
+    first_date = monday.astimezone(timezone.utc).date().isoformat()
+    last_date = datetime.fromtimestamp(first - 1, timezone.utc).date().isoformat()
+    prefix = report["instrument"]["id"] + "_M1_"
+    for other in sorted(path.parent.glob("*_M1_*.csv")):
+        if other == path or not other.name.startswith(prefix):
+            continue
+        dates = other.stem[len(prefix):].split("_")
+        if len(dates) != 2 or dates[1] < first_date or dates[0] > last_date:
+            continue
+        prior = collector.check(other)
+        if (prior["instrument"] != report["instrument"]
+                or set(prior["requested"]) != set(report["requested"])
+                or prior["source"] != report["source"]):
+            raise ValueError(f"{other}: incompatible weekly history")
+        used = False
+        with other.open(encoding="utf-8", newline="") as src:
+            for row in csv.DictReader(src):
+                ts = int(row["ts"])
+                if ts >= first:
+                    break
+                if ts < lower:
+                    continue
+                values = {k: row[k] for k in collector.FIELDS}
+                if ts in history and history[ts] != values:
+                    raise ValueError(f"Conflicting weekly history at {ts}")
+                history[ts] = values
+                used = True
+        if used:
+            sources.append(dict(csv=other.name, sha256=prior["sha256"]))
+    return [history[t] for t in sorted(history)], sources
 
 
 def build(path, frames, zone, session, instrument=None):
@@ -19,9 +59,13 @@ def build(path, frames, zone, session, instrument=None):
     if instrument and report["instrument"] != asdict(instrument):
         raise ValueError(f"{path}: contract differs from catalog")
     bounds = session_bounds(session)
-    meta = dict(schema=1, source=path.name, source_sha256=report["sha256"],
+    with path.open(encoding="utf-8", newline="") as src:
+        first = int(next(csv.DictReader(src))["ts"])
+    history, sources = (week_history(path, report, zone, bounds[0], first)
+                        if "W1" in frames else ([], []))
+    meta = dict(schema=2, history=sources, source=path.name, source_sha256=report["sha256"],
                 instrument=report["instrument"], zone=zone.key, session=session,
-                frames_minutes=frames, snapshot="M1 close", coverage="strict per feed")
+                frames_minutes=frames, snapshot="M1 close", coverage="available observations per feed")
     key = hashlib.sha256(json.dumps(meta).encode()).hexdigest()[:12]
     folder = path.parent / "timeframes"
     folder.mkdir(exist_ok=True)
@@ -34,7 +78,10 @@ def build(path, frames, zone, session, instrument=None):
         with path.open(encoding="utf-8", newline="") as src, tmp.open("w", encoding="utf-8", newline="") as out:
             writer = csv.writer(out)
             writer.writerow(header)
-            for row, available, values in snapshots(csv.DictReader(src), frames, zone, bounds):
+            rows = chain(history, csv.DictReader(src))
+            for row, available, values in snapshots(rows, frames, zone, bounds):
+                if available <= first:
+                    continue
                 writer.writerow([*(row[k] for k in collector.FIELDS), available, *values])
                 count += 1
         if not count:
@@ -52,14 +99,14 @@ def main(argv=None):
     parser.add_argument("input", help="Catalog ID, collector CSV or directory")
     parser.add_argument("--catalog", type=Path, default=CATALOG)
     parser.add_argument("--year", type=int, help="Select by start year in the filename")
-    parser.add_argument("--frames", nargs="+", default=DEFAULTS, help="Examples: M5 M15 H1 D1")
+    parser.add_argument("--frames", nargs="+", help="Override configured timeframes, e.g. M5 H1 D1 W1")
     parser.add_argument("--zone", default="Europe/Rome")
     parser.add_argument("--session", default="09:00-17:30", help="Same-day local HH:MM-HH:MM")
     args = parser.parse_args(argv)
     try:
         zone = ZoneInfo(args.zone)
         start, end = session_bounds(args.session)
-        frames = periods(args.frames, end - start)
+        frames = periods(args.frames or load_settings(CONFIG)["timeframes"], end - start)
         instruments, folders = load_catalog(args.catalog)
         for path in datasets(args.input, instruments, folders, args.year):
             print(build(path, frames, zone, args.session, instruments.get(args.input)), flush=True)

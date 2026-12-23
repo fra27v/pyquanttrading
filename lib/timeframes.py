@@ -1,10 +1,10 @@
 """Incremental, session-aligned snapshots from completed M1 observations."""
 import math
 import re
-from datetime import datetime
+from datetime import datetime, timedelta
 
 SIDES = ("trade", "bid", "ask")
-META = ("start_ts", "elapsed", "expected", "observed", "closed")
+META = ("start_ts", "end_ts", "elapsed", "expected", "observed", "closed")
 FIELDS = (*META, *(f"{side}_{k}" for side in SIDES for k in "nohlc"), "volume_n", "volume")
 
 
@@ -23,13 +23,15 @@ def periods(names, length):
     result = {}
     for name in names:
         name = name.upper()
-        if name == "D1":
+        if name == "W1":
+            size = length * 5
+        elif name == "D1":
             size = length
         elif re.fullmatch(r"[MH][1-9]\d{0,3}", name):
             size = int(name[1:]) * (60 if name[0] == "H" else 1)
         else:
-            raise ValueError(f"Unknown timeframe {name}. Use M5, H1 or D1.")
-        if size in result.values() or not 1 < size <= length:
+            raise ValueError(f"Unknown timeframe {name}. Use M5, H1, D1 or W1.")
+        if size in result.values() or (name != "W1" and not 1 < size <= length):
             raise ValueError(f"{name}: use distinct periods between 2 and {length} minutes")
         result[name] = size
     return result
@@ -52,7 +54,8 @@ def read_minute(row):
 
 
 class Candle:
-    def __init__(self, start, expected):
+    def __init__(self, start, end, expected):
+        self.end = end
         self.start = start
         self.expected = expected
         self.observed = 0
@@ -63,7 +66,7 @@ class Candle:
 
     def update(self, elapsed, bars, volume):
         self.observed += 1
-        values = [self.start, elapsed, self.expected, self.observed, int(elapsed == self.expected)]
+        values = [self.start, self.end, elapsed, self.expected, self.observed, int(elapsed == self.expected)]
         for idx, bar in enumerate(bars):
             if bar is not None:
                 self.counts[idx] += 1
@@ -71,12 +74,18 @@ class Candle:
                 self.bars[idx] = bar if old is None else (
                     old[0], max(old[1], bar[1]), min(old[2], bar[2]), bar[3])
             values.append(self.counts[idx])
-            values.extend(self.bars[idx] if self.counts[idx] == elapsed else (None,) * 4)
+            values.extend(self.bars[idx] or (None,) * 4)
         if volume is not None:
             self.volume_n += 1
             self.volume += volume
-        values.extend((self.volume_n, self.volume if self.volume_n == elapsed else None))
+        values.extend((self.volume_n, self.volume if self.volume_n else None))
         return values
+
+
+def week_start(local, start):
+    """Monday at the configured local session open."""
+    return (local - timedelta(days=local.weekday())).replace(
+        hour=start // 60, minute=start % 60, second=0, microsecond=0)
 
 
 def snapshots(rows, frames, zone, bounds):
@@ -99,9 +108,22 @@ def snapshots(rows, frames, zone, bounds):
         bars, volume = read_minute(row)
         values = []
         for name, size in frames.items():
-            first = offset // size * size
-            key = origin + first * 60
+            if name == "W1":
+                if local.weekday() >= 5:
+                    values.extend([None] * len(FIELDS))
+                    continue
+                monday = week_start(local, start)
+                key = int(monday.timestamp())
+                expected = size
+                finish = int((monday + timedelta(days=4, minutes=end-start)).timestamp())
+                elapsed = local.weekday() * (end - start) + offset + 1
+            else:
+                first = offset // size * size
+                key = origin + first * 60
+                expected = min(size, end - start - first)
+                finish = key + expected * 60
+                elapsed = offset - first + 1
             if name not in current or current[name].start != key:
-                current[name] = Candle(key, min(size, end - start - first))
-            values.extend(current[name].update(offset - first + 1, bars, volume))
+                current[name] = Candle(key, finish, expected)
+            values.extend(current[name].update(elapsed, bars, volume))
         yield row, ts + 60, values

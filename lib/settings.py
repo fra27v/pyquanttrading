@@ -1,0 +1,37 @@
+"""Shared defaults and optional local overrides."""
+import tomllib
+from pathlib import Path
+
+CONFIG = Path(__file__).resolve().parents[1] / "config" / "config.toml"
+
+
+def load_settings(config):
+    settings = {}
+    required = {"port", "client", "feeds", "timeframes"}
+    local = config.with_name("config.local.toml")
+    if config.parent.name == "config" and not local.exists():
+        local = config.parent.parent / "config.local.toml"
+    for path in (config, local):
+        if path != config and not path.exists():
+            continue
+        try:
+            with path.open("rb") as stream:
+                values = tomllib.load(stream)
+        except tomllib.TOMLDecodeError as exc:
+            raise ValueError(f"{path.name}: {exc}") from exc
+        unknown = values.keys() - required
+        if unknown:
+            raise ValueError(f"{path.name}: unknown settings {sorted(unknown)}")
+        if path == config and required - values.keys():
+            raise ValueError(f"{path.name}: missing settings {sorted(required - values.keys())}")
+        for key in ("port", "client"):
+            if key in values and type(values[key]) is not int:
+                raise ValueError(f"{path.name}: {key} must be an integer")
+        if "feeds" in values and not isinstance(values["feeds"], str):
+            raise ValueError(f"{path.name}: feeds must be a comma-separated string")
+        if "timeframes" in values:
+            names = values["timeframes"]
+            if not isinstance(names, list) or not names or not all(isinstance(n, str) for n in names):
+                raise ValueError(f"{path.name}: timeframes must be a nonempty array of strings")
+        settings.update(values)
+    return settings

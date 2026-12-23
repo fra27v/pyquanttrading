@@ -7,13 +7,13 @@ import hashlib
 import json
 import math
 import sys
-import tomllib
 import threading
 import time
 from dataclasses import asdict
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
+from lib.settings import CONFIG, load_settings
 from lib.instruments import CATALOG, Instrument, catalog, datasets, directory, load_catalog
 UTC=timezone.utc
 DAY=timedelta(days=1)
@@ -494,35 +494,9 @@ def run_tws(args,i,feeds):
             api.disconnect()
 
 
-CONFIG = Path(__file__).resolve().parent / "config" / "config.toml"
-
-
 def download_settings():
-    settings = {}
-    required = {"port", "client", "feeds"}
-    local = CONFIG.with_name("config.local.toml")
-    if CONFIG.parent.name == "config" and not local.exists():
-        local = CONFIG.parent.parent / "config.local.toml"
-    for path in (CONFIG, local):
-        if path != CONFIG and not path.exists():
-            continue
-        try:
-            with path.open("rb") as stream:
-                values = tomllib.load(stream)
-        except tomllib.TOMLDecodeError as exc:
-            raise ValueError(f"{path.name}: {exc}") from exc
-        unknown = values.keys() - required
-        if unknown:
-            raise ValueError(f"{path.name}: unknown settings {sorted(unknown)}")
-        if path == CONFIG and required - values.keys():
-            raise ValueError(f"{path.name}: missing settings {sorted(required - values.keys())}")
-        for key in ("port", "client"):
-            if key in values and type(values[key]) is not int:
-                raise ValueError(f"{path.name}: {key} must be an integer")
-        if "feeds" in values and not isinstance(values["feeds"], str):
-            raise ValueError(f"{path.name}: feeds must be a comma-separated string")
-        settings.update(values)
-    return settings
+    settings = load_settings(CONFIG)
+    return {key: settings[key] for key in ("port", "client", "feeds")}
 
 
 def main():

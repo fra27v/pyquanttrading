@@ -1,3 +1,6 @@
 # Copy to config.local.toml for a paper Gateway session.
 # Omitted settings inherit their values from config.toml.
 port = 4002
+
+# Uncomment to replace the entire shared timeframe list.
+# timeframes = ["M5", "H1", "D1", "W1"]

@@ -2,3 +2,6 @@
 port = 4001
 client = 71
 feeds = "TRADES,BID,ASK"
+
+# Higher timeframes built from the observed M1 rows.
+timeframes = ["M5", "M15", "M30", "H1", "H4", "D1", "W1"]
