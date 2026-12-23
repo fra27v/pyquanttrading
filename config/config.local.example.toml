@@ -4,3 +4,9 @@ port = 4002
 
 # Uncomment to replace the entire shared timeframe list.
 # timeframes = ["M5", "H1", "D1", "W1"]
+
+# Override individual period lists. An empty list disables that indicator.
+# [indicators]
+# sma = [10, 20]
+# ema = [20, 50]
+# rsi = [14]

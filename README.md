@@ -2,13 +2,13 @@
 
 Python tools for quantitative trading research. The first component collects historical one-minute bars for one IBKR contract at a time. It requests TRADES, BID and ASK separately, aligns them by UTC minute and takes volume from trades. It never submits orders.
 
-See the [market data policy](docs/data-policy.md) for missing values, entry and exit decisions, and the proposed rules for indicators and model datasets.
+See the [market data policy](docs/data-policy.md) for missing values, entry and exit decisions, and indicator calculations and proposed model dataset rules.
 
 ## Project layout
 
 | Location | Purpose |
 | --- | --- |
-| `setup_env.py`, `collector.py`, `timeframes.py`, `benchmark.py` | Run these commands from the repository root. |
+| `setup_env.py`, `collector.py`, `timeframes.py`, `indicators.py`, `benchmark.py` | Run these commands from the repository root. |
 | [instruments.csv](instruments.csv) | Instrument IDs, contracts and data directories |
 | [docs/](docs/) | Data handling and research conventions |
 | [config/](config/) | IB Gateway defaults and optional local settings |
@@ -224,6 +224,46 @@ A scheduled 14:15 close produces a 14:00–14:15 H1 with 15 expected minutes. Ei
 - `quality.sessions` compares scheduled and observed minute histograms. Its `exceptions` list includes planned short sessions, gaps, crossed quotes and excluded observations inside the regular window. Times are local. The last M1 begins one minute before a complete session ends.
 - `quality.frames.H1` and the other timeframe entries count completed intervals once, including missing intervals. They report shorter scheduled durations, missing final minutes, valid zero-volume candles, crossed endpoints and pending intervals.
 - `quality.frames.H1.feeds.bid` and the corresponding trade, ask and volume entries report valid, invalid and partial counts, mean and minimum coverage, and the percentage of output rows with a usable forming value. See [metric definitions and schedule sources](docs/data-policy.md#session-calendar-and-quality).
+
+## Precompute indicators
+
+Run from the project root after creating the schema 4 timeframe files. The first command is only needed when those files are missing or outdated.
+
+```powershell
+python timeframes.py XNAS
+python indicators.py XNAS
+```
+
+The second command verifies the archives and builds one chronological CSV plus a JSON manifest under `data/etf/XNAS/indicators/`. It processes all available years together. Use `--through-year 2024` to stop after files starting in 2024 while retaining earlier warm-up history. Match any custom `--session`, `--zone`, `--calendar`, `--catalog` or `--frames` options used for the snapshots. Overlapping inputs are rejected. Keep a single non-overlapping set of raw archives in the instrument directory.
+
+Edit the period lists under `[indicators]` in `config/config.toml`, or override individual lists at the end of `config/config.local.toml`. Use distinct integer periods of at least two. An empty list disables that indicator.
+
+```toml
+[indicators]
+sma = [14]
+ema = [50]
+rsi = [14]
+```
+
+Each configured indicator and period runs on BID close for M1 and every selected higher frame. The default CSV contains 24 shift-zero indicator columns, eight previous-row links and three time fields. Join to the source by `ts`. A row is usable only from `available_ts` onward. Blank values indicate insufficient history or unavailable inputs. Prices remain in instrument units and RSI ranges from 0 to 100. See [formulas and warm-up](docs/data-policy.md#indicator-snapshots).
+
+### Retrieve a previous indicator value
+
+Keep the original file order. Each `<frame>_prev_row` points to the last snapshot of the previous eligible scheduled candle, using zero-based data rows excluding the header. At 09:06 the M5 link normally points to 09:04. Follow it twice for shift 2. A missing link stops the lookup. Resolve shifts before sampling the dataset or filtering rows.
+
+```python
+import csv
+from lib.indicators import lookup
+
+# Read a small prefix of the selected indicator CSV for inspection.
+from itertools import islice
+with open(csv_path, newline="", encoding="utf-8") as stream:
+    rows = list(islice(csv.DictReader(stream), 100))
+    current = lookup(rows, 99, "M5", "rsi_14")
+    previous = lookup(rows, 99, "M5", "rsi_14", shift=1)
+```
+
+Rerunning with unchanged inputs and settings verifies and reuses the result. A changed input, period list or algorithm version generates a new file. The manifest records source checksums and the calculation settings. The command operates offline. Live tick processing and strategy execution are separate future steps.
 
 ## Offline M1 benchmark
 

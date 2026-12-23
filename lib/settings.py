@@ -19,7 +19,7 @@ def load_settings(config):
                 values = tomllib.load(stream)
         except tomllib.TOMLDecodeError as exc:
             raise ValueError(f"{path.name}: {exc}") from exc
-        unknown = values.keys() - required
+        unknown = values.keys() - required - {"indicators"}
         if unknown:
             raise ValueError(f"{path.name}: unknown settings {sorted(unknown)}")
         if path == config and required - values.keys():
@@ -33,5 +33,15 @@ def load_settings(config):
             names = values["timeframes"]
             if not isinstance(names, list) or not names or not all(isinstance(n, str) for n in names):
                 raise ValueError(f"{path.name}: timeframes must be a nonempty array of strings")
+        if "indicators" in values:
+            options = values.pop("indicators")
+            if not isinstance(options, dict) or options.keys() - {"sma", "ema", "rsi"}:
+                raise ValueError(f"{path.name}: expected [indicators] with sma, ema or rsi")
+            for name, periods in options.items():
+                if (not isinstance(periods, list)
+                        or any(type(n) is not int or n < 2 for n in periods)
+                        or len(set(periods)) != len(periods)):
+                    raise ValueError(f"{path.name}: expected distinct integer periods >= 2 for {name}")
+            settings.setdefault("indicators", {}).update(options)
         settings.update(values)
     return settings

@@ -56,7 +56,7 @@ def week_history(path, report, zone, start, first):
     return [history[t] for t in sorted(history)], sources
 
 
-def build(path, frames, zone, session, instrument=None, calendar=None):
+def prepare(path, frames, zone, session, instrument=None, calendar=None):
     report = collector.check(path)
     if instrument and report["instrument"] != asdict(instrument):
         raise ValueError(f"{path}: contract differs from catalog")
@@ -66,14 +66,20 @@ def build(path, frames, zone, session, instrument=None, calendar=None):
     history, sources = (week_history(path, report, zone, bounds[0], first)
                         if "W1" in frames else ([], []))
     schedule = schedule_for(report["instrument"]["id"], bounds, zone, calendar)
-    audit = Quality(schedule, frames, report)
     meta = dict(schema=4, calendar=schedule.info, history=sources, source=path.name, source_sha256=report["sha256"],
                 instrument=report["instrument"], zone=zone.key, session=session,
                 frames_minutes=frames, snapshot="M1 close", coverage="strictly more than 50% of elapsed M1 slots per feed")
     key = hashlib.sha256(json.dumps(meta).encode()).hexdigest()[:12]
     folder = path.parent / "timeframes"
-    folder.mkdir(exist_ok=True)
     dest = folder / f"{path.stem}_{key}.timeframes.csv"
+    return dest, meta, report, history, first, schedule
+
+
+def build(path, frames, zone, session, instrument=None, calendar=None):
+    dest, meta, report, history, first, schedule = prepare(path, frames, zone, session, instrument, calendar)
+    bounds = session_bounds(session)
+    audit = Quality(schedule, frames, report)
+    dest.parent.mkdir(exist_ok=True)
     tmp = dest.with_suffix(".csv.part")
     header = [*collector.FIELDS, "available_ts"]
     header.extend(f"{name}_{field}" for name in frames for field in FIELDS)

@@ -5,3 +5,9 @@ feeds = "TRADES,BID,ASK"
 
 # Higher timeframes built from the observed M1 rows.
 timeframes = ["M5", "M15", "M30", "H1", "H4", "D1", "W1"]
+
+# Precompute each listed period on M1 and every configured higher timeframe.
+[indicators]
+sma = [14]
+ema = [50]
+rsi = [14]
