@@ -85,12 +85,16 @@ Count completed intervals by scheduled end within the archive request, even when
 
 ### Indicator snapshots
 
-[The indicator builder](../indicators.py) precomputes the configured periods on higher-timeframe BID closes only. M1 supplies observations and timing. For decisions use `lookup_at` on chronological rows to select the latest snapshot whose `available_ts` is at or before the decision. Check that the quote is current and executable separately. Each M1 update previews the current candle against the state of previous closed candles. Commit the last eligible close exactly once on transition to the next candle. Never feed an earlier preview of the same candle into a recursive calculation.
+[The indicator builder](../indicators.py) produces normalized higher-timeframe features at the current M1 BID open. The raw timeframe snapshots remain end-of-minute observations. Indicator rows use `available_ts = ts` under the assumption that the first BID is observed at the minute boundary. Check execution prices and latency separately.
 
-- SMA(N) averages N closes, including the current preview. EMA(N) starts with that same mean and then uses a weight of 2/(N+1) for the current close.
-- RSI(N) uses N changes and needs N+1 prices. Seed with the average positive and negative changes in magnitude, then use Wilder smoothing with weight 1/N. The result is 100 times average gain divided by the sum of average gain and average loss. When both are zero, return 50.
-- No normalization or imputation is performed. Blank warm-up values stay blank. A missing or invalid completed candle breaks the link and restarts warm-up for that timeframe alone. Missing M1 slots inside a higher candle still follow the majority rule. Session breaks and scheduled holidays preserve state. With no calendar, weekday sessions are assumed for overnight continuity.
-- Link previous values to actual snapshot rows. A missing final minute can still produce a valid link when the final observed snapshot has enough coverage for the entire scheduled interval. The current row's own indicators remain shift zero. Consume each row only at or after its availability timestamp.
+1. Finalize the prior candle once at the transition. Use its last eligible aggregate BID close and the full scheduled denominator. Commit the raw state, including values needed during warm-up. Never feed an earlier preview or a normalized value into the recursion.
+2. Use the current positive finite BID open as the provisional price. Count previously completed usable M1 bars in this interval plus that opening observation against elapsed slots. Neither the final quality nor the high, low, close or volume of this M1 can affect the decision. A missing open leaves the preview blank without suppressing a previous final.
+3. For each period N, SMA averages N prices and EMA starts at that same mean before applying weight `2/(N+1)`. RSI uses N changes and needs N+1 prices. Seed with the average gains and losses, then use Wilder smoothing with weight `1/N`.
+4. Normalize both previews and final values using only their own observation. RSI is divided by 100, with 0.5 for a flat initialized series. For SMA and EMA let `d = price / average - 1`. Store `0.5 + 0.5*d/(0.01 + abs(d))`. The fixed 1% scale requires no fitted extrema. For final values use the candle's closing price even when the next open gaps.
+
+Warm-up values stay blank. A missing or invalid completed candle breaks the link and restarts warm-up for that timeframe alone. Missing M1 slots inside a higher candle still follow the majority rule. Session breaks and scheduled holidays preserve state. With no calendar, weekday sessions are assumed for overnight continuity.
+
+Keep the chronological CSV intact when using the zero-based links. The first row of each new candle carries the previous normalized values in sparse `_final` columns. Resolve shifts with `lookup` or `lookup_at` before sampling. The last M1 opening preview of a higher candle is never its finalized value.
 
 ### Proposed rules for model decisions
 

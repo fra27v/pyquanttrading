@@ -245,13 +245,19 @@ ema = [50]
 rsi = [14]
 ```
 
-Indicators run on the BID close of the selected higher frames only. M1 sets the update frequency. The default CSV contains 21 shift-zero indicator columns, seven previous-row links and three time fields. Schema 2 omits all M1 indicator columns and links. Only rerun `python indicators.py XNAS` when upgrading from indicator schema 1 with unchanged timeframe files.
+Run `python indicators.py XNAS` to upgrade to indicator schema 3. Existing schema 4 timeframe files are reusable. Earlier indicator exports stay separate. The default CSV has 21 normalized previews, 21 sparse final values, seven row links and three time fields. M1 supplies the clock and opening quote only.
 
-Use `ts` to identify the source minute and `available_ts` to align decisions. For a decision at 09:06:00, the latest eligible row normally starts at 09:05:00. The 09:06 row uses observations through the end of that minute and becomes available at 09:07:00. Blank values indicate insufficient history or unavailable inputs. Prices remain in instrument units and RSI ranges from 0 to 100. See [formulas and warm-up](docs/data-policy.md#indicator-snapshots).
+At 09:06 the preview uses the 09:06 M1 BID open and the history of completed higher candles. In this **indicator CSV**, `available_ts = ts`. The **timeframe CSV** still describes the end of each minute and has `available_ts = ts + 60`. Never join its full OHLC to a decision at the same minute's open. Execution at the quoted open is a simulation assumption.
+
+- RSI is divided by 100. A flat initialized series maps to 0.5.
+- SMA and EMA columns encode the price's relative distance from the average on a 0–1 scale. At the average the result is 0.5. At 1% above or below it the result is 0.75 or 0.25 respectively. These are features, not win probabilities.
+- Missing opening quotes, insufficient coverage and warm-up produce blanks. Keep zero as a valid value. See [formulas and timing](docs/data-policy.md#indicator-snapshots).
 
 ### Retrieve a previous indicator value
 
-Keep the original file order. Each `<frame>_prev_row` points to the last snapshot of the previous eligible scheduled candle, using zero-based data rows excluding the header. At 09:06 the M5 link normally points to 09:04. Follow it twice for shift 2. A missing link stops the lookup. Resolve shifts before sampling the dataset or filtering rows.
+Use `lookup` or `lookup_at` on the original chronological rows before filtering. The unsuffixed field is shift zero. Each `<frame>_prev_row` links to the previous candle's last observation, using zero-based data rows. The corresponding `_final` value appears only on the first observation of the next candle, after the close is known.
+
+At 09:05, `M5_rsi_14` uses the new BID open. `M5_rsi_14_final` uses the final BID close of 09:00–09:05. At 09:06 the final column is blank and shift 1 still returns the same finalized RSI. A final candle ending exactly at the archive boundary is recorded under `terminal_closes` in the manifest, outside the decision rows.
 
 ```python
 import csv
@@ -263,7 +269,7 @@ with open(csv_path, newline="", encoding="utf-8") as stream:
     rows = list(islice(csv.DictReader(stream), 100))
     # For simulation, select by decision time before reading the signal.
     at_open = lookup_at(rows, int(rows[99]["ts"]), "M5", "rsi_14")
-    # For inspection, read the completed snapshot at row 99.
+    # For inspection, read the opening preview and the previous final value.
     current = lookup(rows, 99, "M5", "rsi_14")
     previous = lookup(rows, 99, "M5", "rsi_14", shift=1)
 ```

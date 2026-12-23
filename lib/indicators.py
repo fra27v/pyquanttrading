@@ -1,7 +1,8 @@
-"""BID-close indicators. Only completed candles advance recursive state."""
+"""Normalized BID-open previews and separate finalized indicator values."""
 from bisect import bisect_right
 from collections import deque
 from datetime import datetime, timedelta
+from math import isfinite
 
 from lib.timeframes import has_majority
 
@@ -72,6 +73,16 @@ def consecutive(end, start, schedule):
             return schedule.opening(day) == start
 
 
+def normalized(kind, value, price):
+    """RSI fraction or softsign of the relative price gap in percentage points."""
+    if value is None:
+        return None
+    if kind == "rsi":
+        return min(1.0, max(0.0, value / 100))
+    gap = price - value
+    return 0.5 + 0.5 * gap / (0.01 * value + abs(gap))
+
+
 class Frame:
     def __init__(self, name, specs, schedule):
         if name == "M1":
@@ -83,40 +94,71 @@ class Frame:
     def reset(self):
         self.indicators = [Indicator(*spec) for spec in self.specs]
 
+    def preview(self, price):
+        if price is None:
+            return [None] * len(self.specs)
+        return [normalized(i.kind, i.evaluate(price), price) for i in self.indicators]
+
     def step(self, row, number):
         prefix = self.name + "_"
         if row[prefix+"start_ts"] in ("", None):
-            return [None] * (1+len(self.specs))
+            return [None] * (1+2*len(self.specs))
         start, end = int(row[prefix+"start_ts"]), int(row[prefix+"end_ts"])
-        raw = row[prefix+"bid_c"]
-        price = float(raw) if raw else None
-        eligible = price is not None and has_majority(
-            int(row[prefix+"bid_n"]), int(row[prefix+"expected"]))
+        ts = int(row["ts"])
+        if not start <= ts < end:
+            raise ValueError(f"{self.name} outside interval at {ts}")
+
+        final = [None] * len(self.specs)
         if self.end is not None and end != self.end:
+            if self.end > ts:
+                raise ValueError("Cannot commit a candle before its scheduled end")
             if self.eligible and consecutive(self.end, start, self.schedule):
+                final = self.preview(self.price)
                 for indicator in self.indicators:
                     indicator.evaluate(self.price, commit=True)
                 self.previous_row = self.number
             else:
                 self.reset()
                 self.previous_row = None
-        self.end, self.price, self.eligible, self.number = end, price, eligible, number
-        return [self.previous_row, *(i.evaluate(price) if price is not None else None
-                                     for i in self.indicators)]
+
+        # Only the current open and prior minutes are observable at decision time.
+        prior = self.count if end == self.end else 0
+        opening = float(row["bid_o"] or 0)
+        usable = (isfinite(opening) and opening > 0
+                  and has_majority(prior + 1, int(row[prefix+"elapsed"])))
+        current = self.preview(opening if usable else None)
+
+        # Stage the completed M1 snapshot for a later call. Never return it now.
+        self.end, self.number = end, number
+        self.count = int(row[prefix+"bid_n"])
+        close = row[prefix+"bid_c"]
+        self.price = float(close) if close else None
+        self.eligible = self.price is not None and has_majority(
+            self.count, int(row[prefix+"expected"]))
+        return [self.previous_row, *current, *final]
 
 
 def lookup(rows, index, frame, indicator, shift=0):
-    """Read from an ordered list of CSV dictionaries using zero-based data rows."""
+    """Read an open preview or the finalized value emitted after a boundary."""
     if shift < 0 or index < 0:
         raise ValueError("Expected nonnegative shift and row")
-    for _ in range(shift):
-        link = rows[index][frame+"_prev_row"]
-        if link in ("", None):
-            return None
-        if not 0 <= int(link) < index:
-            raise ValueError("Invalid previous row link")
-        index = int(link)
-    value = rows[index][frame+"_"+indicator]
+    key = frame+"_"+indicator
+    if not shift:
+        value = rows[index][key]
+    else:
+        for _ in range(shift):
+            link = rows[index][frame+"_prev_row"]
+            if link in ("", None):
+                return None
+            if not 0 <= int(link) < index:
+                raise ValueError("Invalid previous row link")
+            boundary = index
+            index = int(link)
+        # Weekend rows in a custom session can have no W1 snapshot.
+        first = index + 1
+        while first < boundary and rows[first][frame+"_prev_row"] in ("", None):
+            first += 1
+        value = rows[first][key+"_final"]
     return None if value in ("", None) else float(value)
 
 

@@ -32,7 +32,9 @@ def inputs(paths, frames, zone, session, instrument, calendar):
 
 def build(folder, sources, schedule, frames, specs):
     names = list(frames)
-    report = dict(schema=2, algorithm_version=1, price="bid_c", snapshot="M1 close",
+    report = dict(schema=3, algorithm_version=2, price="bid_o", snapshot="M1 open",
+                  final_price="higher-frame BID close", final_at="first row of next candle",
+                  normalization=dict(rsi="RSI / 100", sma_ema="0.5 + 0.5 * d / (0.01 + abs(d)), d = price / average - 1"),
                   instrument=sources[0][1]["instrument"], calendar=schedule.info,
                   session=sources[0][1]["session"], zone=schedule.zone.key,
                   frames=names, indicators=specs,
@@ -51,6 +53,7 @@ def build(folder, sources, schedule, frames, specs):
     for name in names:
         header.append(name+"_prev_row")
         header.extend(f"{name}_{kind}_{n}" for kind,n in specs)
+        header.extend(f"{name}_{kind}_{n}_final" for kind,n in specs)
     previous_ts = None
     count = 0
     try:
@@ -67,13 +70,20 @@ def build(folder, sources, schedule, frames, specs):
                         if int(row["available_ts"]) != ts+60:
                             raise ValueError(f"Invalid availability at {ts}")
                         previous_ts = ts
-                        values = [ts, row["time_utc"], ts+60]
+                        values = [ts, row["time_utc"], ts]
                         for state in states:
                             values.extend(state.step(row, count))
                         writer.writerow(values)
                         count += 1
                 if count-before != meta["rows"]:
                     raise ValueError(f"Incorrect row count in {path}")
+        # No following open exists to carry a close on the last minute of the file.
+        report["terminal_closes"] = {
+            state.name: dict(available_ts=state.end, values={
+                f"{kind}_{period}": value for (kind,period),value in
+                zip(specs, state.preview(state.price))})
+            for state in states if state.end is not None and state.eligible
+            and state.end == previous_ts + 60}
         report.update(rows=count, csv=dest.name, sha256=collector.digest(tmp))
         tmp.replace(dest)
         collector.write_json(manifest, report)
