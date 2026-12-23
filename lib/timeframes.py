@@ -53,6 +53,22 @@ def read_minute(row):
     return bars, volume
 
 
+def has_majority(count, scheduled):
+    """Use elapsed M1 slots for a forming bar and expected slots at close."""
+    return 2 * count > scheduled
+
+
+def closed_value(row, frame, field, decision_ts):
+    """Read a field from the interval's last snapshot, even after a missing tail."""
+    prefix = frame + "_"
+    if not row.get(prefix + "end_ts") or decision_ts < int(row[prefix + "end_ts"]):
+        return None
+    source = field.split("_")[0]
+    if not has_majority(int(row[prefix + source + "_n"]), int(row[prefix + "expected"])):
+        return None
+    return float(row[prefix + field])
+
+
 class Candle:
     def __init__(self, start, end, expected):
         self.end = end
@@ -74,11 +90,11 @@ class Candle:
                 self.bars[idx] = bar if old is None else (
                     old[0], max(old[1], bar[1]), min(old[2], bar[2]), bar[3])
             values.append(self.counts[idx])
-            values.extend(self.bars[idx] or (None,) * 4)
+            values.extend(self.bars[idx] if has_majority(self.counts[idx], elapsed) else (None,) * 4)
         if volume is not None:
             self.volume_n += 1
             self.volume += volume
-        values.extend((self.volume_n, self.volume if self.volume_n else None))
+        values.extend((self.volume_n, self.volume if has_majority(self.volume_n, elapsed) else None))
         return values
 
 

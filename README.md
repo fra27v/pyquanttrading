@@ -197,14 +197,16 @@ Each observed session minute retains the original M1 columns. The appended colum
 | 09:05 | 09:06 | 09:05 | 1 | 0 |
 | 09:06 | 09:07 | 09:05 | 2 | 0 |
 
-For the 09:06 row, shift 1 normally comes from the 09:04 row. Locate the previous scheduled interval and take its last available snapshot once its `end_ts` has passed. If 09:04 is missing, use the last observed snapshot from 09:00–09:04 at or after 09:05. Never silently substitute an older interval for an entirely missing one. The script stores only shift zero.
+For the 09:06 row, shift 1 normally comes from the 09:04 row. Locate the previous scheduled interval and take its last available snapshot once its `end_ts` has passed. If 09:04 is missing, pass the last observed snapshot of that interval to `lib.timeframes.closed_value(row, "M5", "bid_c", decision_ts)`. It checks the scheduled end and full coverage denominator before returning a value. Never silently substitute an older interval for an entirely missing one. The script stores only shift zero.
 
 - `--session 09:00-17:30 --zone Europe/Rome` sets the default local window. Choose the appropriate session per market. Intraday intervals start at session open and stop at scheduled close. D1 spans that session. The last H1 on XNAS runs 17:00–17:30. Overnight windows and exchange holiday calendars are outside this version.
 - Each prefix includes UTC `start_ts` and exclusive `end_ts`, scheduled minutes `expected`, session minutes elapsed `elapsed`, rows `observed` and a `closed` flag for the scheduled last minute. An early end never retroactively changes an earlier snapshot.
-- For each of `trade`, `bid` and `ask`, aggregate only usable M1 bars. The suffixes `o/h/l/c` give the first available open, running high, running low and latest available close. The suffix `n` counts usable source bars. Volume is summed separately with its own `volume_n`. Even one observation gives a partial aggregate. Missing all observations leaves the corresponding values blank.
+- For each of `trade`, `bid` and `ask`, aggregate only usable M1 bars. The suffixes `o/h/l/c` give the first available open, running high, running low and latest available close. The suffix `n` counts usable source bars. Volume is summed separately with its own `volume_n`. Each source needs **strictly more than 50%** of scheduled M1 slots. Use `elapsed` for forming candles and `expected` at close. Below or at 50%, values stay blank and counts remain visible.
 - For example, a missing ASK at 09:02 leaves four usable ASK bars in an otherwise complete M5. At 09:05, `M5_ask_n = 4`, `M5_observed = 5` and the aggregate remains available. A partial close can be stale. Use raw M1 quotes for fills. See the [coverage rules](docs/data-policy.md#timeframe-snapshots).
 
-Rebuild existing snapshots to adopt the new policy. Schema 2 uses a different filename hash so older strict outputs can coexist.
+Each timeframe reads M1 directly. A closed M5 qualifies with 3/5 usable minutes. An M10 with 5/10 fails, yet an H1 containing those same five missing minutes qualifies with 55/60. To include M10, add it to the configured list or run `python timeframes.py XNAS --frames M5 M10 H1 D1 W1`.
+
+Rebuild existing snapshots to adopt the new policy. Schema 3 uses a different filename hash so earlier outputs can coexist.
 
 ## Offline M1 benchmark
 

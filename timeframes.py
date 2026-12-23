@@ -63,9 +63,9 @@ def build(path, frames, zone, session, instrument=None):
         first = int(next(csv.DictReader(src))["ts"])
     history, sources = (week_history(path, report, zone, bounds[0], first)
                         if "W1" in frames else ([], []))
-    meta = dict(schema=2, history=sources, source=path.name, source_sha256=report["sha256"],
+    meta = dict(schema=3, history=sources, source=path.name, source_sha256=report["sha256"],
                 instrument=report["instrument"], zone=zone.key, session=session,
-                frames_minutes=frames, snapshot="M1 close", coverage="available observations per feed")
+                frames_minutes=frames, snapshot="M1 close", coverage="strictly more than 50% of elapsed M1 slots per feed")
     key = hashlib.sha256(json.dumps(meta).encode()).hexdigest()[:12]
     folder = path.parent / "timeframes"
     folder.mkdir(exist_ok=True)
