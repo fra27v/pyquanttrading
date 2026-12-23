@@ -1,0 +1,107 @@
+"""Incremental, session-aligned snapshots from completed M1 observations."""
+import math
+import re
+from datetime import datetime
+
+SIDES = ("trade", "bid", "ask")
+META = ("start_ts", "elapsed", "expected", "observed", "closed")
+FIELDS = (*META, *(f"{side}_{k}" for side in SIDES for k in "nohlc"), "volume_n", "volume")
+
+
+def session_bounds(session):
+    match = re.fullmatch(r"([01]\d|2[0-3]):([0-5]\d)-([01]\d|2[0-3]):([0-5]\d)", session)
+    if not match:
+        raise ValueError("Expected HH:MM-HH:MM")
+    h, m, hh, mm = map(int, match.groups())
+    start, end = h * 60 + m, hh * 60 + mm
+    if end <= start:
+        raise ValueError("Use a single same-day session")
+    return start, end
+
+
+def periods(names, length):
+    result = {}
+    for name in names:
+        name = name.upper()
+        if name == "D1":
+            size = length
+        elif re.fullmatch(r"[MH][1-9]\d{0,3}", name):
+            size = int(name[1:]) * (60 if name[0] == "H" else 1)
+        else:
+            raise ValueError(f"Unknown timeframe {name}. Use M5, H1 or D1.")
+        if size in result.values() or not 1 < size <= length:
+            raise ValueError(f"{name}: use distinct periods between 2 and {length} minutes")
+        result[name] = size
+    return result
+
+
+def read_minute(row):
+    bars = []
+    for side in SIDES:
+        fields = [row[f"{side}_{k}"] for k in "ohlc"]
+        bar = None
+        if all(v not in ("", None) for v in fields):
+            o, h, l, c = map(float, fields)
+            if 0 < l <= o <= h < math.inf and l <= c <= h:
+                bar = (o, h, l, c)
+        bars.append(bar)
+    volume = float(row["volume"]) if row["volume"] not in ("", None) else None
+    if volume is not None and not 0 <= volume < math.inf:
+        raise ValueError(f"Invalid volume at {row['ts']}")
+    return bars, volume
+
+
+class Candle:
+    def __init__(self, start, expected):
+        self.start = start
+        self.expected = expected
+        self.observed = 0
+        self.counts = [0] * len(SIDES)
+        self.bars = [None] * len(SIDES)
+        self.volume_n = 0
+        self.volume = 0.0
+
+    def update(self, elapsed, bars, volume):
+        self.observed += 1
+        values = [self.start, elapsed, self.expected, self.observed, int(elapsed == self.expected)]
+        for idx, bar in enumerate(bars):
+            if bar is not None:
+                self.counts[idx] += 1
+                old = self.bars[idx]
+                self.bars[idx] = bar if old is None else (
+                    old[0], max(old[1], bar[1]), min(old[2], bar[2]), bar[3])
+            values.append(self.counts[idx])
+            values.extend(self.bars[idx] if self.counts[idx] == elapsed else (None,) * 4)
+        if volume is not None:
+            self.volume_n += 1
+            self.volume += volume
+        values.extend((self.volume_n, self.volume if self.volume_n == elapsed else None))
+        return values
+
+
+def snapshots(rows, frames, zone, bounds):
+    """Emit the M1 source and shift zero as known at ts + 60 seconds."""
+    start, end = bounds
+    current = {}
+    previous = None
+    for row in rows:
+        ts = int(row["ts"])
+        if ts % 60 or (previous is not None and ts <= previous):
+            raise ValueError(f"Expected ordered unique M1 timestamps at {ts}")
+        previous = ts
+        local = datetime.fromtimestamp(ts, zone)
+        offset = local.hour * 60 + local.minute - start
+        if not 0 <= offset < end - start:
+            continue
+        origin = ts - offset * 60
+        if datetime.fromtimestamp(origin, zone).utcoffset() != local.utcoffset():
+            raise ValueError("Session crosses a clock change. Use a fixed-offset zone.")
+        bars, volume = read_minute(row)
+        values = []
+        for name, size in frames.items():
+            first = offset // size * size
+            key = origin + first * 60
+            if name not in current or current[name].start != key:
+                current[name] = Candle(key, min(size, end - start - first))
+            values.extend(current[name].update(offset - first + 1, bars, volume))
+        yield row, ts + 60, values

@@ -8,7 +8,7 @@ See the [market data policy](docs/data-policy.md) for missing values, entry and 
 
 | Location | Purpose |
 | --- | --- |
-| `setup_env.py`, `collector.py`, `benchmark.py` | Run these commands from the repository root. |
+| `setup_env.py`, `collector.py`, `timeframes.py`, `benchmark.py` | Run these commands from the repository root. |
 | [instruments.csv](instruments.csv) | Instrument IDs, contracts and data directories |
 | [docs/](docs/) | Data handling and research conventions |
 | [config/](config/) | IB Gateway defaults and optional local settings |
@@ -163,6 +163,37 @@ Missing values stay blank. Zero volume is distinct from missing volume. Minutes 
 - Keep market data and personal settings out of version control. Git ignores `data/`, `.venv/` and `instruments.local.csv`.
 
 See the IBKR documentation on [historical bars](https://www.interactivebrokers.com/docs/tws-api/doc/md/historical-bars), [data limitations](https://www.interactivebrokers.com/docs/tws-api/doc/md/market-data-limitations) and [expired futures](https://www.interactivebrokers.com/docs/tws-api/contracts/futures).
+
+## Build timeframe snapshots
+
+Run offline on verified collector files. Start with one year, inspect the CSV, then process all years by omitting `--year`.
+
+```powershell
+python timeframes.py XNAS --year 2025
+python timeframes.py XNAS --year 2025 --frames M5 M15 H1
+python timeframes.py XNAS
+```
+
+The default periods are M5, M15, M30, H1, H4 and D1. The input can also be a collector CSV or folder with matching reports. Use `--catalog` for a private catalog. Each input is verified and processed independently, with no merging across files. The year filter uses the start year in the filename.
+
+Find the derived CSV and its JSON metadata in the adjacent `timeframes/` directory, for example `data/etf/XNAS/timeframes/`. Each name includes the source stem and a hash of the input identity and settings. Repeating the same run replaces its derived files. Original M1 archives stay unchanged.
+
+### Reading shift zero
+
+Each observed session minute retains the original M1 columns. The appended columns show the candle in progress **at the end of that minute**. Use Unix seconds `available_ts = ts + 60` to decide when the values can first be used. Never trade at the open of the same source row using its close. These snapshots cannot reconstruct updates within a minute.
+
+| M1 start, local | First available | M5 interval start | M5_elapsed | M5_closed |
+| --- | --- | --- | --- | --- |
+| 09:03 | 09:04 | 09:00 | 4 | 0 |
+| 09:04 | 09:05 | 09:00 | 5 | 1 |
+| 09:05 | 09:06 | 09:05 | 1 | 0 |
+| 09:06 | 09:07 | 09:05 | 2 | 0 |
+
+For a snapshot on the 09:06 row, shift 1 is the 09:04 row. Within a session look up the row whose `available_ts` equals the current `M5_start_ts` and check `M5_closed = 1`. For older shifts follow the same rule from that row. If the expected closing row is missing, keep that shift unavailable. Do not silently substitute an older candle. Across sessions use explicit trading-session boundaries. The script stores only shift zero.
+
+- `--session 09:00-17:30 --zone Europe/Rome` sets the default local window. Choose the appropriate session per market. Intervals start at session open and stop at scheduled close. D1 spans that session. The last H1 on XNAS runs 17:00–17:30. Overnight windows and exchange holiday calendars are outside this version.
+- Each prefix includes UTC `start_ts`, scheduled minutes `expected`, minutes elapsed since interval start `elapsed`, rows `observed` and a `closed` flag for the scheduled last minute. An early end never retroactively closes an incomplete interval.
+- For each of `trade`, `bid` and `ask`, the suffixes `o/h/l/c` give the first open, running high, running low and latest close. The suffix `n` counts usable source bars. Volume is summed separately with its own `volume_n`. See the [coverage rules](docs/data-policy.md#timeframe-snapshots) before using any closed row.
 
 ## Offline M1 benchmark
 
