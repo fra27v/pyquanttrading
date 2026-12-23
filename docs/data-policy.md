@@ -85,7 +85,7 @@ Count completed intervals by scheduled end within the archive request, even when
 
 ### Indicator snapshots
 
-[The indicator builder](../indicators.py) precomputes the configured periods on BID close. Each M1 update previews the current candle against the state of previous closed candles. Commit the last eligible close exactly once on transition to the next candle. Never feed an earlier preview of the same candle into a recursive calculation.
+[The indicator builder](../indicators.py) precomputes the configured periods on higher-timeframe BID closes only. M1 supplies observations and timing. For decisions use `lookup_at` on chronological rows to select the latest snapshot whose `available_ts` is at or before the decision. Check that the quote is current and executable separately. Each M1 update previews the current candle against the state of previous closed candles. Commit the last eligible close exactly once on transition to the next candle. Never feed an earlier preview of the same candle into a recursive calculation.
 
 - SMA(N) averages N closes, including the current preview. EMA(N) starts with that same mean and then uses a weight of 2/(N+1) for the current close.
 - RSI(N) uses N changes and needs N+1 prices. Seed with the average positive and negative changes in magnitude, then use Wilder smoothing with weight 1/N. The result is 100 times average gain divided by the sum of average gain and average loss. When both are zero, return 50.

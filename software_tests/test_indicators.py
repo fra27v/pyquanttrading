@@ -14,7 +14,7 @@ import collector
 import indicators
 import timeframes
 from lib import instruments
-from lib.indicators import Frame, Indicator, lookup
+from lib.indicators import Frame, Indicator, lookup, lookup_at
 from lib.sessions import schedule_for
 from lib.settings import load_settings
 
@@ -56,6 +56,10 @@ class IndicatorTests(unittest.TestCase):
                 for actual, expected in zip(values,reference(history+[current],3)):
                     self.assertAlmostEqual(actual,expected)
             history.append(price)
+
+    def test_m1_is_only_a_source(self):
+        with self.assertRaisesRegex(ValueError, "M1"):
+            Frame("M1", [("ema",2)], SESSION)
 
     def test_flat_and_directional_rsi(self):
         for step, expected in ((0,50),(1,100),(-1,0)):
@@ -102,7 +106,14 @@ class IndicatorTests(unittest.TestCase):
                 self.assertEqual(lookup(rows,11,"M5","sma_2",1),16.5)
                 self.assertEqual(lookup(rows,11,"M5","sma_2",0),20)
                 self.assertIsNone(lookup(rows,11,"M5","sma_2",2))
-                self.assertEqual(lookup(rows,2,"M1","sma_2",1),10.5)
+                self.assertFalse(any(k.startswith("M1_") for k in rows[0]))
+                meta = json.loads(path.with_suffix(".json").read_text())
+                self.assertEqual(meta["frames"], ["M5","D1","W1"])
+                self.assertEqual(len(rows[0]), 3 + 3*5)
+                decision = int(rows[11]["ts"])
+                self.assertEqual(lookup_at(rows,decision,"M5","sma_2"),19.5)
+                self.assertEqual(lookup_at(rows,decision+60,"M5","sma_2"),20)
+                self.assertIsNone(lookup_at(rows,int(rows[0]["ts"]),"M5","sma_2"))
                 self.assertEqual(json.loads(path.with_suffix(".json").read_text())["sha256"],
                                  collector.digest(path))
                 before = path.stat().st_mtime_ns

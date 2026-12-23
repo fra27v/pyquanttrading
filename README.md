@@ -245,7 +245,9 @@ ema = [50]
 rsi = [14]
 ```
 
-Each configured indicator and period runs on BID close for M1 and every selected higher frame. The default CSV contains 24 shift-zero indicator columns, eight previous-row links and three time fields. Join to the source by `ts`. A row is usable only from `available_ts` onward. Blank values indicate insufficient history or unavailable inputs. Prices remain in instrument units and RSI ranges from 0 to 100. See [formulas and warm-up](docs/data-policy.md#indicator-snapshots).
+Indicators run on the BID close of the selected higher frames only. M1 sets the update frequency. The default CSV contains 21 shift-zero indicator columns, seven previous-row links and three time fields. Schema 2 omits all M1 indicator columns and links. Only rerun `python indicators.py XNAS` when upgrading from indicator schema 1 with unchanged timeframe files.
+
+Use `ts` to identify the source minute and `available_ts` to align decisions. For a decision at 09:06:00, the latest eligible row normally starts at 09:05:00. The 09:06 row uses observations through the end of that minute and becomes available at 09:07:00. Blank values indicate insufficient history or unavailable inputs. Prices remain in instrument units and RSI ranges from 0 to 100. See [formulas and warm-up](docs/data-policy.md#indicator-snapshots).
 
 ### Retrieve a previous indicator value
 
@@ -253,12 +255,15 @@ Keep the original file order. Each `<frame>_prev_row` points to the last snapsho
 
 ```python
 import csv
-from lib.indicators import lookup
+from lib.indicators import lookup, lookup_at
 
 # Read a small prefix of the selected indicator CSV for inspection.
 from itertools import islice
 with open(csv_path, newline="", encoding="utf-8") as stream:
     rows = list(islice(csv.DictReader(stream), 100))
+    # For simulation, select by decision time before reading the signal.
+    at_open = lookup_at(rows, int(rows[99]["ts"]), "M5", "rsi_14")
+    # For inspection, read the completed snapshot at row 99.
     current = lookup(rows, 99, "M5", "rsi_14")
     previous = lookup(rows, 99, "M5", "rsi_14", shift=1)
 ```

@@ -31,8 +31,8 @@ def inputs(paths, frames, zone, session, instrument, calendar):
 
 
 def build(folder, sources, schedule, frames, specs):
-    names = ["M1", *frames]
-    report = dict(schema=1, algorithm_version=1, price="bid_c", snapshot="M1 close",
+    names = list(frames)
+    report = dict(schema=2, algorithm_version=1, price="bid_c", snapshot="M1 close",
                   instrument=sources[0][1]["instrument"], calendar=schedule.info,
                   session=sources[0][1]["session"], zone=schedule.zone.key,
                   frames=names, indicators=specs,

@@ -1,7 +1,7 @@
 """BID-close indicators. Only completed candles advance recursive state."""
+from bisect import bisect_right
 from collections import deque
 from datetime import datetime, timedelta
-from math import isfinite
 
 from lib.timeframes import has_majority
 
@@ -74,6 +74,8 @@ def consecutive(end, start, schedule):
 
 class Frame:
     def __init__(self, name, specs, schedule):
+        if name == "M1":
+            raise ValueError("M1 is reserved for source observations")
         self.name, self.specs, self.schedule = name, specs, schedule
         self.previous_row = self.end = None
         self.reset()
@@ -83,21 +85,13 @@ class Frame:
 
     def step(self, row, number):
         prefix = self.name + "_"
-        if self.name == "M1":
-            start = int(row["ts"])
-            end = start + 60
-            prices = [float(row["bid_"+k] or 0) for k in "ohlc"]
-            o,h,l,c = prices
-            price = c if 0 < l <= o <= h and l <= c <= h and isfinite(h) else None
-            eligible = price is not None
-        else:
-            if row[prefix+"start_ts"] in ("", None):
-                return [None] * (1+len(self.specs))
-            start, end = int(row[prefix+"start_ts"]), int(row[prefix+"end_ts"])
-            raw = row[prefix+"bid_c"]
-            price = float(raw) if raw else None
-            eligible = price is not None and has_majority(
-                int(row[prefix+"bid_n"]), int(row[prefix+"expected"]))
+        if row[prefix+"start_ts"] in ("", None):
+            return [None] * (1+len(self.specs))
+        start, end = int(row[prefix+"start_ts"]), int(row[prefix+"end_ts"])
+        raw = row[prefix+"bid_c"]
+        price = float(raw) if raw else None
+        eligible = price is not None and has_majority(
+            int(row[prefix+"bid_n"]), int(row[prefix+"expected"]))
         if self.end is not None and end != self.end:
             if self.eligible and consecutive(self.end, start, self.schedule):
                 for indicator in self.indicators:
@@ -124,3 +118,11 @@ def lookup(rows, index, frame, indicator, shift=0):
         index = int(link)
     value = rows[index][frame+"_"+indicator]
     return None if value in ("", None) else float(value)
+
+
+def lookup_at(rows, decision_ts, frame, indicator, shift=0):
+    """Select the latest snapshot available at a UTC decision time in seconds."""
+    index = bisect_right(rows, decision_ts, key=lambda row: int(row["available_ts"])) - 1
+    if index < 0:
+        return None
+    return lookup(rows, index, frame, indicator, shift)
