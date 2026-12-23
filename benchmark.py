@@ -1,5 +1,6 @@
 """Offline M1 market statistics and symmetric first-touch experiments."""
 import argparse
+from instruments import CATALOG, datasets, load_catalog
 import csv
 import hashlib
 import json
@@ -457,7 +458,9 @@ def render(report):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("inputs", nargs="+", type=Path)
+    parser.add_argument("inputs", nargs="+", help="Catalog IDs, CSV files or directories")
+    parser.add_argument("--catalog", type=Path, default=CATALOG)
+    parser.add_argument("--year", type=int, help="Filter by start year in the filename")
     parser.add_argument("--policy", choices=("resume", "strict", "bridge-invalid"),
                         default=DEFAULT_POLICY, help="Session and isolated missing-minute handling (default: %(default)s)")
     parser.add_argument("--max-side-gap", type=int, default=5,
@@ -480,10 +483,12 @@ def main():
         parser.error("Use a decimal fee rate from 0 to less than 1")
     if args.step < 1 or args.quantity < 1 or args.fee < 0 or not math.isfinite(args.fee):
         parser.error("Use positive step and quantity and a finite nonnegative fee")
-    paths = sorted({p for item in args.inputs for p in
-                    (item.glob("*_M1_*.csv") if item.is_dir() else [item])})
-    if not paths:
-        parser.error("No M1 CSV files found")
+    try:
+        instruments, folders = load_catalog(args.catalog)
+        paths = sorted({p for item in args.inputs
+                        for p in datasets(item, instruments, folders, args.year)})
+    except (OSError, ValueError, TypeError, KeyError) as exc:
+        parser.error(str(exc))
     failed = False
     for path in paths:
         try:

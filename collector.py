@@ -10,11 +10,11 @@ import sys
 import tomllib
 import threading
 import time
-from dataclasses import asdict, dataclass
+from dataclasses import asdict
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
-CATALOG=Path(__file__).with_name("instruments.csv")
+from instruments import CATALOG, Instrument, catalog, datasets, directory, load_catalog
 UTC=timezone.utc
 DAY=timedelta(days=1)
 FEEDS=("TRADES","BID","ASK")
@@ -22,30 +22,6 @@ LEGACY_FIELDS=["root","month","exchange","sec_type","currency","conid","ts","tim
         "trade_o","trade_h","trade_l","trade_c","volume","bid_o","bid_h","bid_l","bid_c",
         "ask_o","ask_h","ask_l","ask_c","flags"]
 FIELDS = LEGACY_FIELDS[6:-1]
-
-
-@dataclass(frozen=True)
-class Instrument:
-    id:str
-    root:str
-    conid:int
-    exchange:str
-    sec_type:str
-    currency:str
-    month:str
-
-
-def catalog(path):
-    out={}
-    with Path(path).open(encoding="utf-8-sig",newline="") as f:
-        for record in csv.DictReader(f):
-            record["conid"]=int(record["conid"])
-            i=Instrument(**record)
-            if (not all((i.id,i.root,i.exchange,i.sec_type,i.currency)) or i.conid<=0
-                or i.id in out or i.sec_type=="CONTFUT"):
-                raise ValueError(f"Invalid ID or contract {i.id}")
-            out[i.id]=i
-    return out
 
 
 def epoch(day):
@@ -445,7 +421,7 @@ def download(path,i,first,final,kinds,acquire):
         original = json.loads(job.read_text(encoding="utf-8"))
         if dict(original, start=str(first), end=str(final)) != spec:
             raise ValueError("Choose a separate folder for a different contract or feed selection")
-    elif any(path.iterdir()):
+    elif any(p.name != "imports" or not p.is_dir() for p in path.iterdir()):
         raise ValueError("Choose a new output directory")
     write_json(job,spec)
     cache=path/("blocchi" if (path/"blocchi").exists() else "blocks")
@@ -555,7 +531,7 @@ def main():
         p.add_argument("--catalog",type=Path,default=CATALOG)
         p.add_argument("--start",type=date.fromisoformat,required=True,help="First UTC date YYYY-MM-DD")
         p.add_argument("--end",type=date.fromisoformat,required=True,help="Last completed UTC date, inclusive")
-        p.add_argument("--out",type=Path,required=True)
+        p.add_argument("--out",type=Path,help="Override the catalog directory")
         if name=="download":
             p.add_argument("--port", type=int, default=argparse.SUPPRESS,
                            help="Local socket port for IB Gateway (paper 4002, live 4001)")
@@ -563,7 +539,10 @@ def main():
             p.add_argument("--feeds",default=argparse.SUPPRESS,help="Comma-separated feed names")
         else:
             p.add_argument("--json",type=Path,required=True)
-    sub.add_parser("verify").add_argument("out",type=Path)
+    verify = sub.add_parser("verify")
+    verify.add_argument("out",type=Path,help="Catalog ID, CSV or directory")
+    verify.add_argument("--catalog", type=Path, default=CATALOG)
+    verify.add_argument("--year", type=int, help="Filter by start year in the filename")
     # Accept earlier command lines while keeping help in English.
     argv = sys.argv[1:]
     if argv:
@@ -576,13 +555,27 @@ def main():
             argv[index] = legacy[key] + sep + rest
     args=parser.parse_args(argv)
     if args.action=="verify":
+        instruments, folders = load_catalog(args.catalog)
+        key = str(args.out)
+        if key in instruments or args.year is not None:
+            for file in datasets(args.out, instruments, folders, args.year):
+                report = check(file)
+                if key in instruments and report["instrument"] != asdict(instruments[key]):
+                    raise ValueError(f"Catalog mismatch for {file}")
+                show(report, file)
+            return 0
         r=check(args.out)
     else:
         if not args.start<=args.end<datetime.now(UTC).date():
             raise ValueError("Use ordered dates and completed UTC days")
-        i=catalog(args.catalog).get(args.id)
+        instruments, folders = load_catalog(args.catalog)
+        i=instruments.get(args.id)
         if i is None:
             raise ValueError(f"Instrument missing from {args.catalog}")
+        if args.out is None:
+            args.out = directory(folders, i.id)
+            if args.action == "import":
+                args.out = args.out / "imports" / f"{args.start}_{args.end}"
         if args.action=="download":
             args = argparse.Namespace(**(download_settings() | vars(args)))
             if not 1 <= args.port <= 65535 or args.client < 0:
@@ -600,12 +593,17 @@ def main():
                 raise ValueError("No bars in range")
             args.out.mkdir(parents=True,exist_ok=False)
             r=export(args.out,i,args.start,args.end,"IBKR connector Last",["TRADES"],[{"TRADES":trades}])
+    show(r, args.out)
+    return 0
+
+
+def show(r, out):
     print(f"{r['instrument']['id']} | {r['first']} - {r['last']} | {r['rows']} M1 bars")
     print("Received feeds",r["counts"],"| internal missing minutes",r["internal_gap_minutes"])
     print("Unflagged rows with all feeds and volume",r["full_rows"])
     if r["full_rows"]<r["rows"] or r["internal_gap_minutes"]:
         print("WARNING | check coverage",r["flags"])
-    print("CSV", (args.out if args.out.is_dir() else args.out.parent) / r.get("csv", "m1.csv"))
+    print("CSV", (out if out.is_dir() else out.parent) / r.get("csv", "m1.csv"))
     return 0
 
 

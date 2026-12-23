@@ -54,20 +54,48 @@ client = 72
 
 Unknown keys stop the download. Offline import and verification do not read Gateway settings.
 
+## Instrument folders and existing data
+
+[instruments.csv](instruments.csv) is the source of truth for storage. Use the same ID for collection, verification and benchmarking. Paths in the final column are relative to the project root even when running from another directory. Use forward slashes on Windows too.
+
+| ID | data_dir |
+|---|---|
+| XNAS | `data/etf/XNAS` |
+| MNQ_202703 | `data/futures/MNQ/202703` |
+| MGC_202702 | `data/futures/MGC/202702` |
+
+### Move existing archives once
+
+After pulling, move the **contents** of each old folder into the corresponding directory above. For example, move the contents of `data/xnas` into `data/etf/XNAS`. The old `data/nasdaq` and `data/gold` examples used MNQ_202703 and MGC_202702 respectively. Check the contract in each report before moving anything. Keep CSVs, reports, job files, cached blocks and the entire `benchmarks/` subfolder together. Do not overwrite conflicting files. No command migrates data automatically. Existing metadata and CSV filenames remain valid.
+
+### Work by instrument ID
+
+```powershell
+python collector.py verify XNAS
+python collector.py download XNAS --start 2025-01-01 --end 2025-12-31
+python collector.py verify XNAS --year 2025
+python benchmark.py XNAS
+python benchmark.py XNAS --year 2025 --levels 2
+```
+
+On a fresh checkout, download before verifying. The collector creates directories as needed. Verify by ID checks every matching archive against its report and catalog contract. Benchmarks go in `data/etf/XNAS/benchmarks/` for XNAS. The optional `--year` on verify and benchmark selects files by the **start year in their names**, without slicing their contents. An ID selects immediate matching M1 files, including legacy `m1.csv` when no year is specified.
+
+Assign each new instrument a unique path under `data/<category>/`. Use `data/futures/<root>/<month>` for individual futures contracts. Classification is explicit because IBKR also uses STK for ETFs. Add `data_dir` to private catalogs to use automatic paths. Both scripts accept `--catalog instruments.local.csv`. Explicit collector `--out` overrides and direct file paths remain supported.
+
 ## Download one day of Micro Nasdaq-100 data
 
 ```bash
-python collector.py download MNQ_202703 --start 2026-12-18 --end 2026-12-18 --out data/nasdaq
-python collector.py verify data/nasdaq
+python collector.py download MNQ_202703 --start 2026-12-18 --end 2026-12-18
+python collector.py verify MNQ_202703
 ```
 
-Inspect the three feed counts and flags in `data/nasdaq/MNQ_202703_M1_2026-12-18_2026-12-18.report.json`. Verification checks the CSV checksum, schema, timestamps, order and row counts. Contract details are stored in the report. Check session coverage separately against the exchange calendar.
+Inspect the three feed counts and flags in `data/futures/MNQ/202703/MNQ_202703_M1_2026-12-18_2026-12-18.report.json`. Verification checks the CSV checksum, schema, timestamps, order and row counts. Contract details are stored in the report. Check session coverage separately against the exchange calendar.
 
 To collect Micro Gold, change the instrument ID and output directory.
 
 ```bash
-python collector.py download MGC_202702 --start 2026-12-18 --end 2026-12-18 --out data/gold
-python collector.py verify data/gold
+python collector.py download MGC_202702 --start 2026-12-18 --end 2026-12-18
+python collector.py verify MGC_202702
 ```
 
 ## Instruments and date ranges
@@ -80,10 +108,10 @@ python collector.py verify data/gold
 ## Offline import
 
 ```bash
-python collector.py import MNQ_202703 --json file.json --start 2026-12-18 --end 2026-12-18 --out data/import
+python collector.py import MNQ_202703 --json file.json --start 2026-12-18 --end 2026-12-18
 ```
 
-Use a new directory. The JSON object must include `instrument` matching the catalog entry with numeric `conid`, and `data` with `source="Last"`, `chart_step=60` and equal-length arrays for `time`, `open`, `high`, `low`, `close` and `volume`. Supply ISO 8601 timestamps with a time zone. Last data leaves bid and ask empty.
+Offline imports use a separate `imports/<start>_<end>/` subfolder inside the instrument folder. An existing import directory is never overwritten. Pass its path to verify it. The JSON object must include `instrument` matching the catalog entry with numeric `conid`, and `data` with `source="Last"`, `chart_step=60` and equal-length arrays for `time`, `open`, `high`, `low`, `close` and `volume`. Supply ISO 8601 timestamps with a time zone. Last data leaves bid and ask empty.
 
 ## Output
 
@@ -96,7 +124,7 @@ Use the same directory for the same instrument and feed selection. To add a mont
 For folders with multiple datasets, verify a specific file. Legacy files with repeated contract metadata remain readable and are left in place. Rerunning a completed range also cleans up its temporary blocks.
 
 ```bash
-python collector.py verify data/nasdaq/MNQ_202703_M1_2026-12-18_2026-12-21.csv
+python collector.py verify data/futures/MNQ/202703/MNQ_202703_M1_2026-12-18_2026-12-21.csv
 ```
 
 | File or column | Contents |
@@ -125,13 +153,13 @@ See the IBKR documentation on [historical bars](https://www.interactivebrokers.c
 Run inside the project environment. On Windows run `python setup_env.py` once after updating to install the time zone database. On other platforms without system time zone data, run `python -m pip install tzdata`. No Gateway session or upload is needed.
 
 ```powershell
-python benchmark.py data/xnas/XNAS_M1_2025-01-01_2025-12-31.csv
-python benchmark.py data/xnas --quantity 30 --fee 3
-python benchmark.py data/xnas data/gold --out benchmarks
-python benchmark.py data/qqq --zone America/New_York --session 09:30-16:00 --step 10
+python benchmark.py XNAS --year 2025
+python benchmark.py XNAS --quantity 30 --fee 3
+python benchmark.py XNAS MGC_202702
+python benchmark.py MNQ_202703 --zone America/New_York --session 09:30-16:00 --step 10
 ```
 
-Pass one or more files or directories. A directory selects its immediate `*_M1_*.csv` children. Use the collector's UTC Unix seconds, ascending unique minutes, volume and bid/ask OHLC. Run `collector.py verify` separately to check the original checksum. Each CSV runs independently. Overlapping files are never pooled and positions do not carry into another file.
+Pass one or more catalog IDs, files or directories. A directory selects its immediate `*_M1_*.csv` children. Use the collector's UTC Unix seconds, ascending unique minutes, volume and bid/ask OHLC. Run `collector.py verify` separately to check the original checksum. Each CSV runs independently. Overlapping files are never pooled and positions do not carry into another file.
 
 Open the HTML file in the adjacent `benchmarks/` folder or the directory selected with `--out`. A matching JSON contains the same results for further processing. The suffix depends on source content, settings and results so different experiments can coexist. Both outputs are ignored by Git.
 
@@ -153,9 +181,9 @@ Open the HTML file in the adjacent `benchmarks/` folder or the directory selecte
 ### Missing minutes and short sessions
 
 ```powershell
-python benchmark.py data/xnas --policy resume
-python benchmark.py data/xnas --policy strict
-python benchmark.py data/xnas --policy bridge-invalid
+python benchmark.py XNAS --policy resume
+python benchmark.py XNAS --policy strict
+python benchmark.py XNAS --policy bridge-invalid
 ```
 
 - **bridge-invalid** (default) skips one isolated absent minute or a bounded one-sided quote outage as described below. No position opens on a skipped minute.
@@ -181,7 +209,7 @@ For comparisons with older reports, rerun all years under the same benchmark ver
 ### Shorter horizons and exit diagnostics
 
 ```powershell
-python benchmark.py data/xnas --levels 0.5 0.75 1 1.5 2 --quantity 100 --fee 3 --fee-rate 0.0005
+python benchmark.py XNAS --levels 0.5 0.75 1 1.5 2 --quantity 100 --fee 3 --fee-rate 0.0005
 ```
 
 Levels are percentages, symmetric around the entry. They do not impose a time limit. The defaults remain available for historical comparisons. The example uses 100 units and charges the greater of 3 currency units and 0.05% of each order value, separately on entry and exit. It excludes other fees. Use the same command with `--policy resume` to disable partial-bar assumptions.
