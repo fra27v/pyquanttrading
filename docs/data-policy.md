@@ -20,7 +20,7 @@ The benchmark processes each CSV independently. The year filter selects the star
 
 ## 2. Current benchmark decisions
 
-Use the configured local session and time zone. The default window is 09:00 inclusive to 17:30 exclusive in Europe/Rome. Session boundaries follow local time, including daylight saving changes. The benchmark has no exchange holiday calendar. A wholly absent date cannot be classified from the CSV alone.
+Use the configured local session and time zone. The default window is 09:00 inclusive to 17:30 exclusive in Europe/Rome. Session boundaries follow local time, including daylight saving changes. The benchmark has no exchange holiday calendar. The snapshot builder uses the separate schedule described in section 3. A wholly absent date cannot be classified from the CSV alone.
 
 | Decision | Required observations | If unavailable |
 | --- | --- | --- |
@@ -65,7 +65,23 @@ Publish each source only when `2 * usable_M1_count > scheduled_M1_slots`. Apply 
 
 A partial range may miss an extreme, the close may be stale and volume may be understated. Never use an aggregate to replace an executable M1 quote. The benchmark rules in section 2 still apply.
 
-W1 uses five scheduled local sessions from Monday through Friday. Holidays and early closes can reduce coverage. On a midweek file boundary, include available earlier M1 observations from the same week and verified neighboring archives, deduplicated by timestamp. Never read a later price into an earlier snapshot.
+### Session calendar and quality
+
+Derive expected minutes from the calendar known before the session. A missing tail alone cannot establish that the exchange closed early. Clip every interval to the scheduled end. For a 09:00–14:15 session this yields 15 minutes for the final H1, 75 for the final H4 and 315 for D1. Apply the same strict majority to each shortened duration. Scheduled holidays contribute zero minutes. W1 opens on the first trading day and ends at the last scheduled close of the Monday–Friday week. On a midweek file boundary include earlier M1 observations from verified neighboring archives, deduplicated by timestamp.
+
+The [XNAS profile](../config/calendars/XNAS.toml) uses Xetra dates as a research assumption for the EUR SMART contract. The normal research window is 09:00–17:30 Europe/Rome. The following Deutsche Börse publications provide the calendar inputs.
+
+| Year | Trading days | Year-end schedule |
+| --- | --- | --- |
+| 2022 | [Calendar](https://www.cashmarket.deutsche-boerse.com/resource/blob/2833162/2b3b8cd1230955e9b416c5ce6e3b5bf2/data/xetra-trading-calendar-2022.pdf) | [30 December](https://deutsche-boerse.com/resource/blob/3317552/ef392d7e63636f8cbb7bdb2093e8477e/data/Final-trading-session-2022.pdf) |
+| 2023 | [Calendar](https://www.deutsche-boerse.com/resource/blob/3317408/4c8fbfbfeea62fd44600f6fe3f14f84e/data/xetra-trading-calendar-2023.pdf) | [29 December](https://www.cashmarket.deutsche-boerse.com/resource/blob/3735758/83ffe5ee9c0c2db8ed9337cf450871b4/data/Bekanntmachung%20zur%20Jahresschlussb%C3%B6rse%202023.pdf) |
+| 2024 | [Calendar](https://www.cashmarket.deutsche-boerse.com/resource/blob/3559262/98ebe1fde231df56c9f116bc766533b2/data/xetra-trading-calendar-2024.pdf) | [30 December](https://www.cashmarket.deutsche-boerse.com/resource/blob/4064962/e053ab895d8def7014d5dc5d416963b6/data/Bekanntmachung%20zur%20Jahresschlussb%C3%B6rse%202024.pdf) |
+| 2025 | [Calendar](https://www.cashmarket.deutsche-boerse.com/resource/blob/4064968/4079a2d5a9fec324905942b807b398ed/data/xetra-trading-calendar-2025.pdf) | [30 December](https://cashmarket.deutsche-boerse.com/resource/blob/4581502/1cc9337246b65e3e7ace96f6b88d861e/data/Bekanntmachung%20FWB%20zur%20Jahresschlussb%C3%B6rse%202025n.pdf) |
+| 2026 | [Calendar](https://www.cashmarket.deutsche-boerse.com/resource/blob/4580826/3e974decb414d6769cc2bc8e601f6c9a/data/xetra-trading-calendar-2026.pdf) | [30 December](https://www.cashmarket.deutsche-boerse.com/resource/blob/5673884/504fb44d9e6b8a8601d2974ad8609067/data/Bekanntmachung%20zur%20Jahresschlussb%C3%B6rse%202026.pdf) |
+
+For 2022–2025 the model includes the year-end Trade-at-Close window through 14:15. For 2026 the notice lists a 14:00 auction call and a subsequent window for specified index constituents. The profile uses 14:00 for XNAS pending comparison with the archive. January 1, 2027 is included for the final 2026 week. Add future calendars before processing later years. Rows outside the calendar but inside regular hours are counted as excluded and preserved in the raw archive. Inspect discrepancies before training.
+
+Count completed intervals by scheduled end within the archive request, even when the last M1 or the entire interval is absent. A week ending outside the file is pending. A shortened interval has fewer scheduled minutes than its nominal frame, even on a normal day. A partial feed has at least one usable minute but fewer than expected and can be either valid or invalid. Coverage is the unweighted mean or minimum of per-interval ratios. Entirely absent intervals contribute zero. A valid volume sum of zero counts separately. Crossed opening and closing endpoints are counted separately for raw rows and for aggregates with both sides valid. Quote endpoints can come from different minutes. Snapshot usability is measured over emitted M1 rows, independent of the requirements of any future indicator.
 
 ### Proposed rules for indicators and model decisions
 

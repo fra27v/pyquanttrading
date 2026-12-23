@@ -3,6 +3,8 @@ import math
 import re
 from datetime import datetime, timedelta
 
+from lib.sessions import Schedule
+
 SIDES = ("trade", "bid", "ask")
 META = ("start_ts", "end_ts", "elapsed", "expected", "observed", "closed")
 FIELDS = (*META, *(f"{side}_{k}" for side in SIDES for k in "nohlc"), "volume_n", "volume")
@@ -104,9 +106,11 @@ def week_start(local, start):
         hour=start // 60, minute=start % 60, second=0, microsecond=0)
 
 
-def snapshots(rows, frames, zone, bounds):
+def snapshots(rows, frames, zone, bounds, schedule=None, audit=None):
     """Emit the M1 source and shift zero as known at ts + 60 seconds."""
     start, end = bounds
+    schedule = schedule or Schedule(bounds, zone)
+    day = None
     current = {}
     previous = None
     for row in rows:
@@ -118,6 +122,14 @@ def snapshots(rows, frames, zone, bounds):
         offset = local.hour * 60 + local.minute - start
         if not 0 <= offset < end - start:
             continue
+        if day != local.date():
+            day = local.date()
+            length = schedule.length(day)
+            week = schedule.week(day) if "W1" in frames else None
+        if offset >= length:
+            if audit and audit.lo <= ts < audit.hi:
+                audit.excluded(day)
+            continue
         origin = ts - offset * 60
         if datetime.fromtimestamp(origin, zone).utcoffset() != local.utcoffset():
             raise ValueError("Session crosses a clock change. Use a fixed-offset zone.")
@@ -128,15 +140,12 @@ def snapshots(rows, frames, zone, bounds):
                 if local.weekday() >= 5:
                     values.extend([None] * len(FIELDS))
                     continue
-                monday = week_start(local, start)
-                key = int(monday.timestamp())
-                expected = size
-                finish = int((monday + timedelta(days=4, minutes=end-start)).timestamp())
-                elapsed = local.weekday() * (end - start) + offset + 1
+                key, finish, expected, before = week
+                elapsed = before + offset + 1
             else:
                 first = offset // size * size
                 key = origin + first * 60
-                expected = min(size, end - start - first)
+                expected = min(size, length - first)
                 finish = key + expected * 60
                 elapsed = offset - first + 1
             if name not in current or current[name].start != key:

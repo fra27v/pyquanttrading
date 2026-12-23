@@ -182,7 +182,7 @@ timeframes = ["M5", "M15", "M30", "H1", "H4", "D1", "W1"]
 
 The input can also be a collector CSV or folder with matching reports. Use `--catalog` for a private catalog. Each input is verified and produces its own output. The year filter selects output sources by start year in the filename.
 
-**W1** runs from Monday's local session open through Friday's scheduled close. Expected coverage assumes five regular sessions, including holidays in the count. Weekend rows retain the other frames and leave W1 blank. When a file begins midweek, the script checks nearby dated archives for the same instrument in the same folder, including those outside `--year`. Earlier observations in that week initialize the running aggregates without adding output rows. The JSON lists contributing archives and checksums. Missing history gives a partial week. Incompatible contracts, sources, feed selections or conflicting history rows stop the build. Rerun after adding earlier data.
+**W1** uses the first through last scheduled sessions of the local Monday–Friday week. Holidays and early closes in the active calendar reduce expected minutes. Weekend rows retain the other frames and leave W1 blank. When a file begins midweek, the script checks nearby dated archives for the same instrument in the same folder, including those outside `--year`. Earlier observations in that week initialize the running aggregates without adding output rows. The JSON lists contributing archives and checksums. Missing history gives a partial week. Incompatible contracts, sources, feed selections or conflicting history rows stop the build. Rerun after adding earlier data.
 
 Find the derived CSV and its JSON metadata in the adjacent `timeframes/` directory, for example `data/etf/XNAS/timeframes/`. Each name includes the source stem and a hash of the input identity and settings. Repeating the same run replaces its derived files. Original M1 archives stay unchanged.
 
@@ -199,14 +199,31 @@ Each observed session minute retains the original M1 columns. The appended colum
 
 For the 09:06 row, shift 1 normally comes from the 09:04 row. Locate the previous scheduled interval and take its last available snapshot once its `end_ts` has passed. If 09:04 is missing, pass the last observed snapshot of that interval to `lib.timeframes.closed_value(row, "M5", "bid_c", decision_ts)`. It checks the scheduled end and full coverage denominator before returning a value. Never silently substitute an older interval for an entirely missing one. The script stores only shift zero.
 
-- `--session 09:00-17:30 --zone Europe/Rome` sets the default local window. Choose the appropriate session per market. Intraday intervals start at session open and stop at scheduled close. D1 spans that session. The last H1 on XNAS runs 17:00–17:30. Overnight windows and exchange holiday calendars are outside this version.
+- `--session 09:00-17:30 --zone Europe/Rome` sets the default local window. Choose the appropriate session per market. Intraday intervals start at session open and stop at scheduled close. D1 spans that session. The last H1 on XNAS runs 17:00–17:30. Overnight windows are unsupported. See the session calendar below for exceptions.
 - Each prefix includes UTC `start_ts` and exclusive `end_ts`, scheduled minutes `expected`, session minutes elapsed `elapsed`, rows `observed` and a `closed` flag for the scheduled last minute. An early end never retroactively changes an earlier snapshot.
 - For each of `trade`, `bid` and `ask`, aggregate only usable M1 bars. The suffixes `o/h/l/c` give the first available open, running high, running low and latest available close. The suffix `n` counts usable source bars. Volume is summed separately with its own `volume_n`. Each source needs **strictly more than 50%** of scheduled M1 slots. Use `elapsed` for forming candles and `expected` at close. Below or at 50%, values stay blank and counts remain visible.
 - For example, a missing ASK at 09:02 leaves four usable ASK bars in an otherwise complete M5. At 09:05, `M5_ask_n = 4`, `M5_observed = 5` and the aggregate remains available. A partial close can be stale. Use raw M1 quotes for fills. See the [coverage rules](docs/data-policy.md#timeframe-snapshots).
 
 Each timeframe reads M1 directly. A closed M5 qualifies with 3/5 usable minutes. An M10 with 5/10 fails, yet an H1 containing those same five missing minutes qualifies with 55/60. To include M10, add it to the configured list or run `python timeframes.py XNAS --frames M5 M10 H1 D1 W1`.
 
-Rebuild existing snapshots to adopt the new policy. Schema 3 uses a different filename hash so earlier outputs can coexist.
+### Session calendar and quality report
+
+Rebuild existing snapshots with `python timeframes.py XNAS`. Schema 4 uses a new output hash and adds a quality report to each adjacent JSON. Previous CSVs remain intact.
+
+The default XNAS window in Europe/Rome uses [XNAS.toml](config/calendars/XNAS.toml), a Xetra-based research schedule for 2022–2026. The catalog specifies SMART, so check the observed session exceptions against your IBKR archive. For a different instrument with the same standard window, add a file named after its ID under `config/calendars/`. For a custom session or zone, supply a matching calendar explicitly. Without a matching file the standard fixed window applies.
+
+```powershell
+python timeframes.py XNAS --year 2025
+python timeframes.py XNAS --calendar config/calendars/XNAS.toml
+python timeframes.py XNAS --calendar none
+```
+
+A scheduled 14:15 close produces a 14:00–14:15 H1 with 15 expected minutes. Eight valid M1 bars suffice. On a regular day the same H1 still expects 60 minutes even if the data stops at 14:15. Missing data can never change the schedule. The benchmark retains its own session rules.
+
+- `calendar` records the file, checksum and years covered. Check `quality.sessions.years_without_calendar` before using new years.
+- `quality.sessions` compares scheduled and observed minute histograms. Its `exceptions` list includes planned short sessions, gaps, crossed quotes and excluded observations inside the regular window. Times are local. The last M1 begins one minute before a complete session ends.
+- `quality.frames.H1` and the other timeframe entries count completed intervals once, including missing intervals. They report shorter scheduled durations, missing final minutes, valid zero-volume candles, crossed endpoints and pending intervals.
+- `quality.frames.H1.feeds.bid` and the corresponding trade, ask and volume entries report valid, invalid and partial counts, mean and minimum coverage, and the percentage of output rows with a usable forming value. See [metric definitions and schedule sources](docs/data-policy.md#session-calendar-and-quality).
 
 ## Offline M1 benchmark
 

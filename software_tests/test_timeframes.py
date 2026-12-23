@@ -144,7 +144,7 @@ class Timeframes(unittest.TestCase):
             config.write_bytes(collector.CONFIG.read_bytes())
             local = config.with_name("config.local.toml")
             local.write_text('timeframes = ["W1"]')
-            history = {START - d*86400 + i*60: (9,9,9,9) for d in (3,2) for i in range(510)}
+            history = {START - 3*86400 + i*60: (9,9,9,9) for i in range(315)}
             collector.export(folder, items["XNAS"], date(2024,12,30), date(2024,12,31),
                              "offline", ["BID"], [{"BID": history}])
             day = date(2025,1,2)
@@ -157,7 +157,9 @@ class Timeframes(unittest.TestCase):
                     row, = csv.DictReader(src)
                 self.assertEqual(row["W1_bid_o"], "9.0")
                 self.assertEqual(row["W1_bid_c"], "12.0")
-                self.assertEqual(row["W1_bid_n"], "1021")
+                self.assertEqual(row["W1_bid_n"], "316")
+                self.assertEqual(row["W1_elapsed"], "316")
+                self.assertEqual(row["W1_expected"], "1335")
                 self.assertNotIn("M5_closed", row)
                 self.assertEqual(len(json.loads(dest.with_suffix(".json").read_text())["history"]), 1)
                 timeframes.main(["XNAS","--year","2025","--frames","M5"])

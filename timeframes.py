@@ -10,6 +10,8 @@ from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import collector
+from lib.sessions import schedule_for
+from lib.timeframe_quality import Quality
 from lib.instruments import CATALOG, datasets, load_catalog
 from lib.settings import CONFIG, load_settings
 from lib.timeframes import FIELDS, periods, session_bounds, snapshots, week_start
@@ -54,7 +56,7 @@ def week_history(path, report, zone, start, first):
     return [history[t] for t in sorted(history)], sources
 
 
-def build(path, frames, zone, session, instrument=None):
+def build(path, frames, zone, session, instrument=None, calendar=None):
     report = collector.check(path)
     if instrument and report["instrument"] != asdict(instrument):
         raise ValueError(f"{path}: contract differs from catalog")
@@ -63,7 +65,9 @@ def build(path, frames, zone, session, instrument=None):
         first = int(next(csv.DictReader(src))["ts"])
     history, sources = (week_history(path, report, zone, bounds[0], first)
                         if "W1" in frames else ([], []))
-    meta = dict(schema=3, history=sources, source=path.name, source_sha256=report["sha256"],
+    schedule = schedule_for(report["instrument"]["id"], bounds, zone, calendar)
+    audit = Quality(schedule, frames, report)
+    meta = dict(schema=4, calendar=schedule.info, history=sources, source=path.name, source_sha256=report["sha256"],
                 instrument=report["instrument"], zone=zone.key, session=session,
                 frames_minutes=frames, snapshot="M1 close", coverage="strictly more than 50% of elapsed M1 slots per feed")
     key = hashlib.sha256(json.dumps(meta).encode()).hexdigest()[:12]
@@ -79,14 +83,15 @@ def build(path, frames, zone, session, instrument=None):
             writer = csv.writer(out)
             writer.writerow(header)
             rows = chain(history, csv.DictReader(src))
-            for row, available, values in snapshots(rows, frames, zone, bounds):
+            for row, available, values in snapshots(rows, frames, zone, bounds, schedule, audit):
+                audit.observe(row, values, history=available <= first)
                 if available <= first:
                     continue
                 writer.writerow([*(row[k] for k in collector.FIELDS), available, *values])
                 count += 1
         if not count:
             raise ValueError(f"{path}: no minutes in selected session")
-        meta.update(rows=count, csv=dest.name, sha256=collector.digest(tmp))
+        meta.update(quality=audit.report(), rows=count, csv=dest.name, sha256=collector.digest(tmp))
         tmp.replace(dest)
         collector.write_json(dest.with_suffix(".json"), meta)
     finally:
@@ -102,6 +107,7 @@ def main(argv=None):
     parser.add_argument("--frames", nargs="+", help="Override configured timeframes, e.g. M5 H1 D1 W1")
     parser.add_argument("--zone", default="Europe/Rome")
     parser.add_argument("--session", default="09:00-17:30", help="Same-day local HH:MM-HH:MM")
+    parser.add_argument("--calendar", help="Session calendar TOML path or none for fixed hours")
     args = parser.parse_args(argv)
     try:
         zone = ZoneInfo(args.zone)
@@ -109,7 +115,7 @@ def main(argv=None):
         frames = periods(args.frames or load_settings(CONFIG)["timeframes"], end - start)
         instruments, folders = load_catalog(args.catalog)
         for path in datasets(args.input, instruments, folders, args.year):
-            print(build(path, frames, zone, args.session, instruments.get(args.input)), flush=True)
+            print(build(path, frames, zone, args.session, instruments.get(args.input), args.calendar), flush=True)
     except (OSError, ValueError, TypeError, KeyError, csv.Error, ZoneInfoNotFoundError) as exc:
         parser.error(str(exc))
 
