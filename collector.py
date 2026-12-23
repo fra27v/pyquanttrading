@@ -14,7 +14,7 @@ from dataclasses import asdict
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
-from instruments import CATALOG, Instrument, catalog, datasets, directory, load_catalog
+from lib.instruments import CATALOG, Instrument, catalog, datasets, directory, load_catalog
 UTC=timezone.utc
 DAY=timedelta(days=1)
 FEEDS=("TRADES","BID","ASK")
@@ -494,13 +494,16 @@ def run_tws(args,i,feeds):
             api.disconnect()
 
 
-CONFIG = Path(__file__).resolve().with_name("config.toml")
+CONFIG = Path(__file__).resolve().parent / "config" / "config.toml"
 
 
 def download_settings():
     settings = {}
     required = {"port", "client", "feeds"}
-    for path in (CONFIG, CONFIG.with_name("config.local.toml")):
+    local = CONFIG.with_name("config.local.toml")
+    if CONFIG.parent.name == "config" and not local.exists():
+        local = CONFIG.parent.parent / "config.local.toml"
+    for path in (CONFIG, local):
         if path != CONFIG and not path.exists():
             continue
         try:

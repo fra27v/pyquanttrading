@@ -1,6 +1,6 @@
 """Offline M1 market statistics and symmetric first-touch experiments."""
 import argparse
-from instruments import CATALOG, datasets, load_catalog
+from lib.instruments import CATALOG, datasets, load_catalog
 import csv
 import hashlib
 import json

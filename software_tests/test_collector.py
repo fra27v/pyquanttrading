@@ -193,11 +193,23 @@ class Tests(unittest.TestCase):
             with patch.object(c, "CONFIG", config):
                 defaults = c.download_settings()
                 self.assertEqual(defaults, dict(port=4001, client=71, feeds="TRADES,BID,ASK"))
-                local.write_bytes(Path(__file__).with_name("config.local.example.toml").read_bytes())
+                local.write_bytes(Path(__file__).resolve().parents[1].joinpath("config", "config.local.example.toml").read_bytes())
                 self.assertEqual(c.download_settings(), defaults | {"port": 4002})
                 local.write_text("prot = 4002")
                 with self.assertRaisesRegex(ValueError, "prot"):
                     c.download_settings()
+
+    def test_legacy_local_settings(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            config = root / "config" / "config.toml"
+            config.parent.mkdir()
+            config.write_bytes(c.CONFIG.read_bytes())
+            (root / "config.local.toml").write_text("port = 4002")
+            with patch.object(c, "CONFIG", config):
+                self.assertEqual(c.download_settings()["port"], 4002)
+                config.with_name("config.local.toml").write_text("client = 80")
+                self.assertEqual(c.download_settings(), dict(port=4001, client=80, feeds="TRADES,BID,ASK"))
 
     def test_gateway_cli(self):
         for port, extra in [(4001, []), (4002, []), (4003, ["--port", "4003"])]:

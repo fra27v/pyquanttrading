@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 import benchmark
 import collector
-import instruments
+from lib import instruments
 
 
 class CatalogTests(unittest.TestCase):

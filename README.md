@@ -2,6 +2,17 @@
 
 Python tools for quantitative trading research. The first component collects historical one-minute bars for one IBKR contract at a time. It requests TRADES, BID and ASK separately, aligns them by UTC minute and takes volume from trades. It never submits orders.
 
+## Project layout
+
+| Location | Purpose |
+| --- | --- |
+| `setup_env.py`, `collector.py`, `benchmark.py` | Run these commands from the repository root. |
+| [instruments.csv](instruments.csv) | Instrument IDs, contracts and data directories |
+| [config/](config/) | IB Gateway defaults and optional local settings |
+| [lib/](lib/) | Shared Python modules for the command-line tools |
+| [software_tests/](software_tests/) | Offline unit and integration tests for the Python code, separate from model evaluation |
+| `data/` | Local market data and benchmark results |
+
 ## Set up the Python environment
 
 Use Python 3.11 or newer. Run the commands from the repository root. Each checkout has its own Git-ignored `.venv`. The setup script creates it on first use and reuses it on subsequent runs.
@@ -42,9 +53,11 @@ The interpreter path should be inside `.venv`. The tests simulate Gateway and do
 
 Start IB Gateway on the same machine and sign in. Check **Configure → Settings → API → Settings → Socket port**. The collector connects to `127.0.0.1` and only requests historical data.
 
-[config.toml](config.toml) sets the shared download defaults. The default **port is 4001** (typically live), the client ID is 71 and the requested feeds are `TRADES,BID,ASK`.
+[config/config.toml](config/config.toml) sets the shared download defaults. The default **port is 4001** (typically live), the client ID is 71 and the requested feeds are `TRADES,BID,ASK`.
 
-For personal settings, copy [config.local.example.toml](config.local.example.toml) to `config.local.toml` beside `collector.py`. Git ignores this local file. The example switches to port 4002 for paper sessions. If your Gateway listens on 4001, no local file is needed.
+For personal settings, copy [config/config.local.example.toml](config/config.local.example.toml) to `config/config.local.toml`. Git ignores this local file. The example switches to port 4002 for paper sessions. If your Gateway listens on 4001, no local file is needed.
+
+**Upgrading an existing checkout** — The collector still reads `config.local.toml` in the repository root when `config/config.local.toml` is absent. If both files exist, only the one in `config/` is used. Your catalog and data directories stay in place.
 
 Each setting is resolved independently. Command-line options (`--port`, `--client`, `--feeds`) override local settings, which override shared defaults. Only include keys you want to change. For example, to change just the client ID while keeping port 4001 and all three feeds, use this local file.
 
