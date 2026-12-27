@@ -3,7 +3,8 @@ from bisect import bisect_right
 from datetime import datetime, timedelta
 from math import isfinite
 
-from lib.price_indicators import KINDS as PRICES, Indicator, normalized
+from lib.price_indicators import KINDS as PRICES, Indicator, MovingScale, normalized
+from lib.technical_indicators import Bar, Technical, GROUPS
 from lib.timeframes import has_majority
 from lib.volume_indicators import KINDS as VOLUMES, Volume
 
@@ -24,10 +25,12 @@ def consecutive(end, start, schedule):
 
 
 class Frame:
-    def __init__(self, name, specs, schedule):
+    def __init__(self, name, specs, schedule, groups=(), rms_window=30):
         if name == "M1":
             raise ValueError("M1 is reserved for source observations")
         self.name, self.specs, self.schedule = name, specs, schedule
+        self.groups, self.rms_window = groups, rms_window
+        self.extra = sum(len(GROUPS[g]) for g in groups)
         self.price_specs = [spec for spec in specs if spec[0] in PRICES]
         volumes = [spec for spec in specs if spec[0] in VOLUMES]
         if list(specs) != self.price_specs + volumes:
@@ -38,16 +41,22 @@ class Frame:
 
     def reset(self):
         self.indicators = [Indicator(*spec) for spec in self.price_specs]
+        self.scales = [MovingScale(self.rms_window) if self.rms_window and i.kind != "rsi"
+                       else None for i in self.indicators]
+        self.tech = Technical(self.groups) if self.groups else None
 
     def preview(self, price):
         if price is None:
             return [None] * len(self.price_specs)
-        return [normalized(i.kind, i.evaluate(price), price) for i in self.indicators]
+        return [scale.preview(price,i.evaluate(price)) if scale else normalized(i.kind,i.evaluate(price),price)
+                for i,scale in zip(self.indicators,self.scales)]
 
     def finalized(self):
         values = self.preview(self.price if self.eligible else None)
         if self.volume:
             values.extend(self.volume.preview(self.volume.expected))
+        if self.tech:
+            values.extend(self.tech.evaluate(self.bar if self.eligible else None))
         return values
 
     def step(self, row, number):
@@ -59,20 +68,22 @@ class Frame:
         """Read only the open quote, time and predetermined calendar fields."""
         prefix = self.name + "_"
         if row[prefix+"start_ts"] in ("", None):
-            return [None] * (1+2*len(self.specs))
+            return [None] * (1+2*(len(self.specs)+self.extra))
         start, end = int(row[prefix+"start_ts"]), int(row[prefix+"end_ts"])
         ts = int(row["ts"])
         if not start <= ts < end:
             raise ValueError(f"{self.name} outside interval at {ts}")
 
-        final = [None] * len(self.specs)
+        final = [None] * (len(self.specs)+self.extra)
         if self.end is not None and end != self.end:
             if self.end > ts:
                 raise ValueError("Cannot commit a candle before its scheduled end")
             adjacent = consecutive(self.end, start, self.schedule)
             if self.eligible and adjacent:
                 final = self.preview(self.price)
-                for indicator in self.indicators:
+                for indicator,scale in zip(self.indicators,self.scales):
+                    if scale:
+                        scale.commit(self.price,indicator.evaluate(self.price))
                     indicator.evaluate(self.price, commit=True)
             else:
                 self.reset()
@@ -80,8 +91,15 @@ class Frame:
             if self.volume:
                 closed = self.volume.commit()
                 final.extend(closed if adjacent else [None] * len(closed))
+            if self.tech:
+                final.extend(self.tech.evaluate(self.bar, commit=True)
+                             if self.eligible and adjacent else [None]*self.extra)
             self.previous_row = self.number if adjacent and (self.eligible or self.volume) else None
 
+        if self.tech and self.end != end:
+            self.bar = None
+            self.volume_count = 0
+            self.running_volume = None
         if self.volume and self.end != end:
             self.volume.begin(start, int(row[prefix+"expected"]))
         elapsed = int(row[prefix+"elapsed"])
@@ -95,6 +113,15 @@ class Frame:
         if self.volume:
             current.extend(self.volume.preview(elapsed - 1))
 
+        if self.tech:
+            bar = None
+            if usable:
+                v = 0. if elapsed == 1 else (
+                    self.running_volume if has_majority(self.volume_count,elapsed-1) else None)
+                b = self.bar
+                bar = (Bar(b.o,max(b.h,opening),min(b.l,opening),opening,v)
+                       if b else Bar(opening,opening,opening,opening,v))
+            current.extend(self.tech.evaluate(bar))
         return [self.previous_row, *current, *final]
 
     def finish_row(self, row, number):
@@ -108,6 +135,21 @@ class Frame:
         self.price = float(close) if close else None
         self.eligible = self.price is not None and has_majority(
             self.count, int(row[prefix+"expected"]))
+        if self.tech:
+            self.volume_count = int(row[prefix+"volume_n"])
+            raw = row[prefix+"volume"]
+            self.running_volume = float(raw) if raw not in ("",None) else None
+            # Preserve known extrema even during a temporary coverage failure.
+            if self.price is not None:
+                v = self.running_volume if has_majority(
+                    self.volume_count,int(row[prefix+"expected"])) else None
+                self.bar = Bar(*(float(row[prefix+"bid_"+k]) for k in "ohlc"),v)
+            else:
+                o,h,l,c = (float(row["bid_"+k] or 0) for k in "ohlc")
+                if 0 < l <= min(o,c) <= max(o,c) <= h and isfinite(h):
+                    b = self.bar
+                    self.bar = (Bar(b.o,max(h,b.h),min(l,b.l),c,None)
+                                if b else Bar(o,h,l,c,None))
         if self.volume:
             self.volume.stage(int(row[prefix+"elapsed"]), int(row[prefix+"volume_n"]),
                               row[prefix+"volume"])

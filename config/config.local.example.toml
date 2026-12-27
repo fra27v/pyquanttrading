@@ -12,3 +12,10 @@ port = 4002
 # rsi = [14]
 # rvol = [20]
 # rvol_tod = [20]
+
+# [normalization]
+# method = "rolling_rms"  # or "fixed" for the previous 1% scale
+# window = 30
+
+# [technical]
+# groups = ["percent_b", "adx", "sar"]

@@ -42,7 +42,7 @@ def reference(values,n):
 
 class IndicatorTests(unittest.TestCase):
     def test_every_snapshot_against_full_history(self):
-        frame = Frame("H1", [("sma",3),("ema",3),("rsi",3)], SESSION)
+        frame = Frame("H1", [("sma",3),("ema",3),("rsi",3)], SESSION, rms_window=None)
         origin = SESSION.opening(date(2025,2,3))
         history = []
         for hour, price in enumerate([8,12,10,9,14,11,15,12]):
@@ -75,7 +75,7 @@ class IndicatorTests(unittest.TestCase):
 
     def test_current_close_cannot_change_open_preview(self):
         def replay(close, count, opening):
-            state = Frame("M5",[("sma",2),("ema",2),("rsi",2)],SESSION)
+            state = Frame("M5",[("sma",2),("ema",2),("rsi",2)],SESSION, rms_window=None)
             rows = []
             for i in range(4):
                 row = dict(ts=i*300+240, bid_o=opening if i==2 else 104,
@@ -96,7 +96,7 @@ class IndicatorTests(unittest.TestCase):
 
     def test_m1_is_only_a_source(self):
         with self.assertRaisesRegex(ValueError, "M1"):
-            Frame("M1", [("ema",2)], SESSION)
+            Frame("M1", [("ema",2)], SESSION, rms_window=None)
 
     def test_flat_and_directional_rsi(self):
         for step, expected in ((0,50),(1,100),(-1,0)):
@@ -110,7 +110,7 @@ class IndicatorTests(unittest.TestCase):
         def step(state,i,count):
             return state.step(dict(ts=i*300,bid_o=10+i,M5_elapsed=1,M5_start_ts=i*300,M5_end_ts=(i+1)*300,
                                    M5_bid_c=10+i,M5_bid_n=count,M5_expected=5),i)
-        state = Frame("M5",[("sma",2)],SESSION)
+        state = Frame("M5",[("sma",2)],SESSION, rms_window=None)
         step(state,0,3)
         self.assertEqual(step(state,1,2),[0,normalized("sma",10.5,11),None])
         self.assertEqual(step(state,2,5),[None,None,None])
@@ -124,7 +124,7 @@ class IndicatorTests(unittest.TestCase):
             config = Path(tmp)/"config.toml"
             config.write_bytes(indicators.CONFIG.read_bytes())
             config.with_name("config.local.toml").write_text(
-                'timeframes=["M5","D1","W1"]\n[indicators]\nsma=[2,3]\nema=[2]\nrsi=[2]')
+                'timeframes=["M5","D1","W1"]\n[indicators]\nsma=[2,3]\nema=[2]\nrsi=[2]\n[normalization]\nmethod="fixed"\n[technical]\ngroups=[]')
             self.assertEqual(load_settings(config)["indicators"]["sma"],[2,3])
             for day, base in [(date(2024,12,30),10),(date(2025,1,2),20)]:
                 t = SESSION.opening(day)
@@ -147,7 +147,7 @@ class IndicatorTests(unittest.TestCase):
                 self.assertFalse(any(k.startswith("M1_") for k in rows[0]))
                 meta = json.loads(path.with_suffix(".json").read_text())
                 self.assertEqual(meta["frames"], ["M5","D1","W1"])
-                self.assertEqual(len(rows[0]), 3 + 3*13)
+                self.assertEqual(len(rows[0]), 4 + 3*13)
                 decision = int(rows[11]["ts"])
                 self.assertEqual(lookup_at(rows,decision,"M5","sma_2"),normalized("sma",20.25,21.5))
                 self.assertEqual(lookup_at(rows,decision+60,"M5","sma_2"),normalized("sma",20.75,22.5))

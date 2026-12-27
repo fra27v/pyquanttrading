@@ -241,19 +241,33 @@ Edit the period lists under `[indicators]` in `config/config.toml`, or override 
 ```toml
 [indicators]
 sma = [14]
-ema = [50]
+ema = [10, 14, 50]
 rsi = [14]
 rvol = [20]
 rvol_tod = [20]
 ```
 
-Run `python indicators.py XNAS` to upgrade to indicator schema 4. Existing schema 4 timeframe files are reusable. Earlier indicator exports stay separate. The default CSV has 35 normalized previews, 35 sparse final values, seven row links and three time fields. M1 supplies timing, BID opens and completed observations. Indicators start at the configured higher frames.
+Run `python indicators.py XNAS` to build indicator schema 5 from existing schema 4 timeframe files. Earlier exports remain separate. The defaults produce 39 features per higher frame, 273 previews and 273 sparse finals in all. Including seven row links, three timestamps and one local time feature gives 557 columns. Allow several GB for multi-year exports. M1 supplies observations only.
+
+See the [indicator catalog](docs/indicators.md) for formulas, MQL mappings and volume assumptions. Override `groups` under `[technical]` to select families, or use `groups = []` for the period lists alone. Local lists replace the corresponding defaults.
 
 At 09:06 the preview uses the 09:06 M1 BID open and the history of completed higher candles. In this **indicator CSV**, `available_ts = ts`. The **timeframe CSV** still describes the end of each minute and has `available_ts = ts + 60`. Never join its full OHLC to a decision at the same minute's open. Execution at the quoted open is a simulation assumption.
 
 - RSI is divided by 100. A flat initialized series maps to 0.5.
-- SMA and EMA columns encode the price's relative distance from the average on a 0–1 scale. At the average the result is 0.5. At 1% above or below it the result is 0.75 or 0.25 respectively. These are features, not win probabilities.
-- Missing opening quotes, insufficient coverage and warm-up produce blanks. Keep zero as a valid value. See [formulas and timing](docs/data-policy.md#indicator-snapshots).
+- SMA and EMA measure the signed price gap relative to its usual magnitude on that timeframe. The default scale uses the prior 30 finalized gaps for each average. One positive RMS maps to 0.75, zero to 0.5 and one negative RMS to 0.25.
+- Warm-up, unavailable inputs and undefined scales produce blanks. Keep zero as a valid value. See [formulas and timing](docs/data-policy.md#indicator-snapshots).
+
+### Compare indicator distributions
+
+```powershell
+python indicators.py XNAS --benchmark
+python indicators.py XNAS --normalization fixed --benchmark
+python indicators.py XNAS --correlate M5_ema_10 M5_ema_14
+```
+
+The optional second run uses the previous 1% scale and creates a separate CSV. Add `--through-year 2022` to both runs for a smaller first comparison. Set `method` and `window` under `[normalization]` for persistent defaults. The CLI overrides the method for one run.
+
+The command writes raw distributions to `*.indicators.stats.json` beside each export, keeping one local year of numeric data in memory. Compare percentiles, standard deviation, missing share, concentration in [0.45, 0.55] and share outside [0.05, 0.95]. Previews count every decision row. Finals count linked candle transitions by publication year, excluding terminal manifest values. Repeat `--correlate LEFT RIGHT` for paired Pearson correlations on available previews. Each diagnostic run replaces that CSV's statistics file. Check warm-up differences before comparing samples. These statistics measure variation and redundancy, not predictive performance.
 
 ### Relative volume at the decision timestamp
 

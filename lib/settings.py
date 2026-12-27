@@ -2,6 +2,7 @@
 import tomllib
 from pathlib import Path
 
+from lib.technical_indicators import GROUPS
 from lib.price_indicators import KINDS as PRICES
 from lib.volume_indicators import KINDS as VOLUMES
 
@@ -23,7 +24,7 @@ def load_settings(config):
                 values = tomllib.load(stream)
         except tomllib.TOMLDecodeError as exc:
             raise ValueError(f"{path.name}: {exc}") from exc
-        unknown = values.keys() - required - {"indicators"}
+        unknown = values.keys() - required - {"indicators", "normalization", "technical"}
         if unknown:
             raise ValueError(f"{path.name}: unknown settings {sorted(unknown)}")
         if path == config and required - values.keys():
@@ -47,5 +48,20 @@ def load_settings(config):
                         or len(set(periods)) != len(periods)):
                     raise ValueError(f"{path.name}: expected distinct integer periods >= 2 for {name}")
             settings.setdefault("indicators", {}).update(options)
+        for key, allowed in (("normalization", {"method","window"}), ("technical", {"groups"})):
+            section = values.pop(key, {})
+            if not isinstance(section,dict) or section.keys() - allowed:
+                raise ValueError(f"{path.name}: invalid [{key}] section")
+            settings.setdefault(key, {}).update(section)
         settings.update(values)
+    norm = settings["normalization"]
+    norm.setdefault("method", "rolling_rms")
+    norm.setdefault("window", 30)
+    if (norm["method"] not in ("rolling_rms", "fixed")
+            or type(norm["window"]) is not int or norm["window"] < 2):
+        raise ValueError("Expected rolling_rms or fixed and a window >= 2")
+    groups = settings["technical"].setdefault("groups", [])
+    if (not isinstance(groups,list) or any(type(g) is not str or g not in GROUPS for g in groups)
+            or len(groups) != len(set(groups))):
+        raise ValueError(f"Expected distinct technical groups from {list(GROUPS)}")
     return settings

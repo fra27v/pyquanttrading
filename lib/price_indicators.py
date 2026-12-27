@@ -63,3 +63,23 @@ def normalized(kind, value, price):
         return min(1.0, max(0.0, value / 100))
     gap = price - value
     return 0.5 + 0.5 * gap / (0.01 * value + abs(gap))
+
+
+class MovingScale:
+    """RMS of the preceding valid finalized relative MA gaps."""
+    def __init__(self, window):
+        self.squares = deque(maxlen=window)
+        self.rms = None
+
+    def preview(self, price, average):
+        if average is None or not self.rms:
+            return None
+        gap = (price-average)/average
+        return 0.5 + 0.5*gap/(self.rms + abs(gap))
+
+    def commit(self, price, average):
+        if average is None:
+            return
+        self.squares.append(((price-average)/average)**2)
+        if len(self.squares) == self.squares.maxlen:
+            self.rms = (sum(self.squares)/len(self.squares))**0.5

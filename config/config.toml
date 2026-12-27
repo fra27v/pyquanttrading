@@ -9,7 +9,18 @@ timeframes = ["M5", "M15", "M30", "H1", "H4", "D1", "W1"]
 # Precompute each listed period only on configured higher timeframes.
 [indicators]
 sma = [14]
-ema = [50]
+ema = [10, 14, 50]
 rsi = [14]
 rvol = [20]
 rvol_tod = [20]
+
+[normalization]
+method = "rolling_rms"
+window = 30
+
+[technical]
+groups = [
+    "levels", "sar", "sar_level", "percent_b", "demarker", "cci",
+    "stochastic", "power", "rvi", "macd", "wpr", "adx", "momentum",
+    "hurst", "atr", "mfi", "cmf", "obv", "vwap", "volume_osc"
+]
