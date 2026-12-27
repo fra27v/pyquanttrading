@@ -147,7 +147,7 @@ class IndicatorTests(unittest.TestCase):
                 self.assertFalse(any(k.startswith("M1_") for k in rows[0]))
                 meta = json.loads(path.with_suffix(".json").read_text())
                 self.assertEqual(meta["frames"], ["M5","D1","W1"])
-                self.assertEqual(len(rows[0]), 3 + 3*9)
+                self.assertEqual(len(rows[0]), 3 + 3*13)
                 decision = int(rows[11]["ts"])
                 self.assertEqual(lookup_at(rows,decision,"M5","sma_2"),normalized("sma",20.25,21.5))
                 self.assertEqual(lookup_at(rows,decision+60,"M5","sma_2"),normalized("sma",20.75,22.5))

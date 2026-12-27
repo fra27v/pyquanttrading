@@ -243,15 +243,32 @@ Edit the period lists under `[indicators]` in `config/config.toml`, or override 
 sma = [14]
 ema = [50]
 rsi = [14]
+rvol = [20]
+rvol_tod = [20]
 ```
 
-Run `python indicators.py XNAS` to upgrade to indicator schema 3. Existing schema 4 timeframe files are reusable. Earlier indicator exports stay separate. The default CSV has 21 normalized previews, 21 sparse final values, seven row links and three time fields. M1 supplies the clock and opening quote only.
+Run `python indicators.py XNAS` to upgrade to indicator schema 4. Existing schema 4 timeframe files are reusable. Earlier indicator exports stay separate. The default CSV has 35 normalized previews, 35 sparse final values, seven row links and three time fields. M1 supplies timing, BID opens and completed observations. Indicators start at the configured higher frames.
 
 At 09:06 the preview uses the 09:06 M1 BID open and the history of completed higher candles. In this **indicator CSV**, `available_ts = ts`. The **timeframe CSV** still describes the end of each minute and has `available_ts = ts + 60`. Never join its full OHLC to a decision at the same minute's open. Execution at the quoted open is a simulation assumption.
 
 - RSI is divided by 100. A flat initialized series maps to 0.5.
 - SMA and EMA columns encode the price's relative distance from the average on a 0–1 scale. At the average the result is 0.5. At 1% above or below it the result is 0.75 or 0.25 respectively. These are features, not win probabilities.
 - Missing opening quotes, insufficient coverage and warm-up produce blanks. Keep zero as a valid value. See [formulas and timing](docs/data-policy.md#indicator-snapshots).
+
+### Relative volume at the decision timestamp
+
+The default dataset has 80 columns. Use the 35 unsuffixed indicator columns as candidate features. Resolve historical shifts through the links before sampling. The sparse final columns are storage for closed values. Never discard an entire row just because a feature is blank.
+
+At 09:03, the 09:00 M5 uses volumes from 09:00, 09:01 and 09:02. The 09:03 volume first enters the calculation at 09:04. The CSV writer emits the decision row before processing the completed minute.
+
+| Column | Reference for the running volume |
+| --- | --- |
+| `M5_rvol_20` | Mean total of the last 20 eligible completed M5 candles |
+| `M5_rvol_tod_20` | Mean volume through the same offset of the last 20 eligible 09:00 M5 candles for this example |
+
+Both use `volume / (volume + reference)`. A value of 0.5 means equal volume. RVOL starts at zero when its reference exists. RVOL-TOD is blank until a minute has elapsed. At 09:05, read `M5_rvol_tod_20_final` for the preceding M5 or use shift 1. This matters when sampling at five-minute boundaries.
+
+A zero reference or insufficient history leaves the result blank. Short sessions can extend warm-up for later slots. The [data policy](docs/data-policy.md#indicator-snapshots) describes partial coverage and W1 matching.
 
 ### Retrieve a previous indicator value
 

@@ -2,6 +2,10 @@
 import tomllib
 from pathlib import Path
 
+from lib.price_indicators import KINDS as PRICES
+from lib.volume_indicators import KINDS as VOLUMES
+
+INDICATORS = PRICES + VOLUMES
 CONFIG = Path(__file__).resolve().parents[1] / "config" / "config.toml"
 
 
@@ -35,8 +39,8 @@ def load_settings(config):
                 raise ValueError(f"{path.name}: timeframes must be a nonempty array of strings")
         if "indicators" in values:
             options = values.pop("indicators")
-            if not isinstance(options, dict) or options.keys() - {"sma", "ema", "rsi"}:
-                raise ValueError(f"{path.name}: expected [indicators] with sma, ema or rsi")
+            if not isinstance(options, dict) or options.keys() - set(INDICATORS):
+                raise ValueError(f"{path.name}: supported indicators are {INDICATORS}")
             for name, periods in options.items():
                 if (not isinstance(periods, list)
                         or any(type(n) is not int or n < 2 for n in periods)

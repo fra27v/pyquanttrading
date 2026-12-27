@@ -1,61 +1,11 @@
 """Normalized BID-open previews and separate finalized indicator values."""
 from bisect import bisect_right
-from collections import deque
 from datetime import datetime, timedelta
 from math import isfinite
 
+from lib.price_indicators import KINDS as PRICES, Indicator, normalized
 from lib.timeframes import has_majority
-
-
-class Indicator:
-    def __init__(self, kind, period):
-        self.kind, self.n = kind, period
-        self.window = deque()
-        self.previous = None
-        self.count = 0
-        self.total = self.loss = 0.0
-
-    def evaluate(self, price, commit=False):
-        """Preview a forming close or commit one final observation."""
-        n = self.n
-        if self.kind == "sma":
-            total = self.total + price
-            if commit:
-                self.window.append(price)
-                self.total = total - self.window.popleft() if len(self.window) == n else total
-                return
-            return total / n if len(self.window) == n-1 else None
-        if self.kind == "ema":
-            if self.count < n:
-                value = self.total + price
-                if self.count == n-1:
-                    value /= n
-            else:
-                value = self.total + (price-self.total) * (2/(n+1))
-            ready = self.count >= n-1
-            if commit:
-                self.total = value
-                self.count += 1
-            return value if ready else None
-        if self.kind != "rsi":
-            raise ValueError(f"Unknown indicator {self.kind}")
-        if self.previous is None:
-            if commit:
-                self.previous = price
-            return None
-        change = price - self.previous
-        # Wilder sums of gains and losses. The common divisor cancels in RSI.
-        factor = 1 if self.count < n else (n-1)/n
-        gain = self.total*factor + max(change, 0)
-        loss = self.loss*factor + max(-change, 0)
-        ready = self.count >= n-1
-        if commit:
-            self.total, self.loss = gain, loss
-            self.count += 1
-            self.previous = price
-        if not ready:
-            return None
-        return 100*gain/(gain+loss) if gain+loss else 50.0
+from lib.volume_indicators import KINDS as VOLUMES, Volume
 
 
 def consecutive(end, start, schedule):
@@ -73,33 +23,40 @@ def consecutive(end, start, schedule):
             return schedule.opening(day) == start
 
 
-def normalized(kind, value, price):
-    """RSI fraction or softsign of the relative price gap in percentage points."""
-    if value is None:
-        return None
-    if kind == "rsi":
-        return min(1.0, max(0.0, value / 100))
-    gap = price - value
-    return 0.5 + 0.5 * gap / (0.01 * value + abs(gap))
-
-
 class Frame:
     def __init__(self, name, specs, schedule):
         if name == "M1":
             raise ValueError("M1 is reserved for source observations")
         self.name, self.specs, self.schedule = name, specs, schedule
+        self.price_specs = [spec for spec in specs if spec[0] in PRICES]
+        volumes = [spec for spec in specs if spec[0] in VOLUMES]
+        if list(specs) != self.price_specs + volumes:
+            raise ValueError("Expected price indicators followed by volume indicators")
+        self.volume = Volume(volumes, schedule.zone) if volumes else None
         self.previous_row = self.end = None
         self.reset()
 
     def reset(self):
-        self.indicators = [Indicator(*spec) for spec in self.specs]
+        self.indicators = [Indicator(*spec) for spec in self.price_specs]
 
     def preview(self, price):
         if price is None:
-            return [None] * len(self.specs)
+            return [None] * len(self.price_specs)
         return [normalized(i.kind, i.evaluate(price), price) for i in self.indicators]
 
+    def finalized(self):
+        values = self.preview(self.price if self.eligible else None)
+        if self.volume:
+            values.extend(self.volume.preview(self.volume.expected))
+        return values
+
     def step(self, row, number):
+        values = self.open_row(row)
+        self.finish_row(row, number)
+        return values
+
+    def open_row(self, row):
+        """Read only the open quote, time and predetermined calendar fields."""
         prefix = self.name + "_"
         if row[prefix+"start_ts"] in ("", None):
             return [None] * (1+2*len(self.specs))
@@ -112,30 +69,48 @@ class Frame:
         if self.end is not None and end != self.end:
             if self.end > ts:
                 raise ValueError("Cannot commit a candle before its scheduled end")
-            if self.eligible and consecutive(self.end, start, self.schedule):
+            adjacent = consecutive(self.end, start, self.schedule)
+            if self.eligible and adjacent:
                 final = self.preview(self.price)
                 for indicator in self.indicators:
                     indicator.evaluate(self.price, commit=True)
-                self.previous_row = self.number
             else:
                 self.reset()
-                self.previous_row = None
+                final = [None] * len(self.price_specs)
+            if self.volume:
+                closed = self.volume.commit()
+                final.extend(closed if adjacent else [None] * len(closed))
+            self.previous_row = self.number if adjacent and (self.eligible or self.volume) else None
 
+        if self.volume and self.end != end:
+            self.volume.begin(start, int(row[prefix+"expected"]))
+        elapsed = int(row[prefix+"elapsed"])
         # Only the current open and prior minutes are observable at decision time.
         prior = self.count if end == self.end else 0
         opening = float(row["bid_o"] or 0)
         usable = (isfinite(opening) and opening > 0
-                  and has_majority(prior + 1, int(row[prefix+"elapsed"])))
+                  and has_majority(prior + 1, elapsed))
         current = self.preview(opening if usable else None)
 
-        # Stage the completed M1 snapshot for a later call. Never return it now.
-        self.end, self.number = end, number
+        if self.volume:
+            current.extend(self.volume.preview(elapsed - 1))
+
+        return [self.previous_row, *current, *final]
+
+    def finish_row(self, row, number):
+        """Called only after all decision values have been written."""
+        prefix = self.name + "_"
+        if row[prefix+"start_ts"] in ("", None):
+            return
+        self.end, self.number = int(row[prefix+"end_ts"]), number
         self.count = int(row[prefix+"bid_n"])
         close = row[prefix+"bid_c"]
         self.price = float(close) if close else None
         self.eligible = self.price is not None and has_majority(
             self.count, int(row[prefix+"expected"]))
-        return [self.previous_row, *current, *final]
+        if self.volume:
+            self.volume.stage(int(row[prefix+"elapsed"]), int(row[prefix+"volume_n"]),
+                              row[prefix+"volume"])
 
 
 def lookup(rows, index, frame, indicator, shift=0):

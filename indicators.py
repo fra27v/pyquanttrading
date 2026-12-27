@@ -1,4 +1,4 @@
-"""Precompute shift-zero BID indicators in one chronological CSV per instrument."""
+"""Precompute normalized price and relative volume indicators in one chronological CSV per instrument."""
 import argparse
 import csv
 import hashlib
@@ -10,7 +10,7 @@ import collector
 import timeframes
 from lib.indicators import Frame
 from lib.instruments import CATALOG, datasets, directory, load_catalog
-from lib.settings import CONFIG, load_settings
+from lib.settings import CONFIG, INDICATORS, load_settings
 from lib.timeframes import periods, session_bounds
 
 
@@ -32,9 +32,11 @@ def inputs(paths, frames, zone, session, instrument, calendar):
 
 def build(folder, sources, schedule, frames, specs):
     names = list(frames)
-    report = dict(schema=3, algorithm_version=2, price="bid_o", snapshot="M1 open",
+    report = dict(schema=4, algorithm_version=3, price="bid_o", snapshot="M1 open",
                   final_price="higher-frame BID close", final_at="first row of next candle",
-                  normalization=dict(rsi="RSI / 100", sma_ema="0.5 + 0.5 * d / (0.01 + abs(d)), d = price / average - 1"),
+                  volume="Completed M1 slots before ts only",
+                  normalization=dict(rvol="V / (V + prior mean)", rvol_tod="V / (V + prior matched mean)",
+                                     rsi="RSI / 100", sma_ema="0.5 + 0.5 * d / (0.01 + abs(d)), d = price / average - 1"),
                   instrument=sources[0][1]["instrument"], calendar=schedule.info,
                   session=sources[0][1]["session"], zone=schedule.zone.key,
                   frames=names, indicators=specs,
@@ -72,8 +74,11 @@ def build(folder, sources, schedule, frames, specs):
                         previous_ts = ts
                         values = [ts, row["time_utc"], ts]
                         for state in states:
-                            values.extend(state.step(row, count))
+                            values.extend(state.open_row(row))
                         writer.writerow(values)
+                        # No end-of-minute observations enter the state until now.
+                        for state in states:
+                            state.finish_row(row, count)
                         count += 1
                 if count-before != meta["rows"]:
                     raise ValueError(f"Incorrect row count in {path}")
@@ -81,8 +86,8 @@ def build(folder, sources, schedule, frames, specs):
         report["terminal_closes"] = {
             state.name: dict(available_ts=state.end, values={
                 f"{kind}_{period}": value for (kind,period),value in
-                zip(specs, state.preview(state.price))})
-            for state in states if state.end is not None and state.eligible
+                zip(specs, state.finalized())})
+            for state in states if state.end is not None
             and state.end == previous_ts + 60}
         report.update(rows=count, csv=dest.name, sha256=collector.digest(tmp))
         tmp.replace(dest)
@@ -105,7 +110,7 @@ def main(argv=None):
     try:
         settings = load_settings(CONFIG)
         options = settings.get("indicators", {})
-        specs = [(kind,n) for kind in ("sma","ema","rsi") for n in options.get(kind, [])]
+        specs = [(kind,n) for kind in INDICATORS for n in options.get(kind, [])]
         if not specs:
             raise ValueError("Configure at least one period under [indicators]")
         start, end = session_bounds(args.session)

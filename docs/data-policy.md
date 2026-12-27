@@ -85,14 +85,20 @@ Count completed intervals by scheduled end within the archive request, even when
 
 ### Indicator snapshots
 
-[The indicator builder](../indicators.py) produces normalized higher-timeframe features at the current M1 BID open. The raw timeframe snapshots remain end-of-minute observations. Indicator rows use `available_ts = ts` under the assumption that the first BID is observed at the minute boundary. Check execution prices and latency separately.
+[The indicator builder](../indicators.py) produces normalized higher-timeframe price and volume features at the current M1 open. The raw timeframe snapshots remain end-of-minute observations. Indicator rows use `available_ts = ts` under the assumption that the first BID is observed at the minute boundary. Check execution prices and latency separately.
 
 1. Finalize the prior candle once at the transition. Use its last eligible aggregate BID close and the full scheduled denominator. Commit the raw state, including values needed during warm-up. Never feed an earlier preview or a normalized value into the recursion.
-2. Use the current positive finite BID open as the provisional price. Count previously completed usable M1 bars in this interval plus that opening observation against elapsed slots. Neither the final quality nor the high, low, close or volume of this M1 can affect the decision. A missing open leaves the preview blank without suppressing a previous final.
+2. Use the current positive finite BID open as the provisional price. Count previously completed usable M1 bars in this interval plus that opening observation against elapsed slots. Neither the final quality nor the high, low, close or volume of this M1 can affect the decision. A missing BID open leaves the price preview blank without suppressing a previous final.
 3. For each period N, SMA averages N prices and EMA starts at that same mean before applying weight `2/(N+1)`. RSI uses N changes and needs N+1 prices. Seed with the average gains and losses, then use Wilder smoothing with weight `1/N`.
 4. Normalize both previews and final values using only their own observation. RSI is divided by 100, with 0.5 for a flat initialized series. For SMA and EMA let `d = price / average - 1`. Store `0.5 + 0.5*d/(0.01 + abs(d))`. The fixed 1% scale requires no fitted extrema. For final values use the candle's closing price even when the next open gaps.
 
-Warm-up values stay blank. A missing or invalid completed candle breaks the link and restarts warm-up for that timeframe alone. Missing M1 slots inside a higher candle still follow the majority rule. Session breaks and scheduled holidays preserve state. With no calendar, weekday sessions are assumed for overnight continuity.
+The [price calculations](../lib/price_indicators.py) and [volume calculations](../lib/volume_indicators.py) maintain separate histories. The [frame coordinator](../lib/indicators.py) reads only current opening quotes, scheduled boundaries and prior state in the opening phase. The dataset script writes that row before staging end-of-minute observations.
+
+- RVOL uses the last N eligible completed candle totals. RVOL-TOD uses the last N eligible historical cumulative volumes at the same local candle start time and elapsed trading-minute count. For W1 this compares trading progress across prior weeks. Holidays can shift the matching weekday. Short sessions supply only offsets they reached.
+- For either measure let V be the accumulated volume before the decision and B the reference mean. Publish `V / (V + B)` only if B is positive and all N references exist. At the start of the interval V is zero and the time-matched comparison is undefined. Retain observed zeros. A partial sum requires more than half of the completed slots and is used without extrapolation.
+- Final values use the full scheduled denominator and the reference history preceding the candle. Insert its observations into history only after computing the final value. A valid partial path can supply earlier matched offsets even if its final total fails coverage. A missing BID does not invalidate available volume or vice versa.
+
+Warm-up values stay blank. A missing or invalid completed price candle restarts price warm-up for that timeframe alone. Missing M1 slots inside a higher candle still follow the majority rule. Session breaks and scheduled holidays preserve state. With no calendar, weekday sessions are assumed for overnight continuity.
 
 Keep the chronological CSV intact when using the zero-based links. The first row of each new candle carries the previous normalized values in sparse `_final` columns. Resolve shifts with `lookup` or `lookup_at` before sampling. The last M1 opening preview of a higher candle is never its finalized value.
 
